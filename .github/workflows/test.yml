@@ -1,0 +1,71 @@
+name: NAS接続テスト
+
+# 本物の Samba（Buffalo / IO-DATA の NAS の中身と同じ仕組み）を立てて、
+# NAS への接続・一覧・読み込みが動くかを自動で確かめる
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  smb-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: SMB2-3
+            minp: SMB2
+            maxp: SMB3
+          - name: SMB1-only (old NAS)
+            minp: NT1
+            maxp: NT1
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Start Samba
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq samba > /dev/null
+          sudo python3 tools/make_test_files.py /srv/pub
+          sudo mkdir -p /srv/priv
+          sudo cp -r /srv/pub/. /srv/priv/
+          sudo chmod -R a+rX /srv
+          sudo useradd -M testuser || true
+          (echo 'pass123'; echo 'pass123') | sudo smbpasswd -a -s testuser
+          sudo tee /etc/samba/smb.conf > /dev/null <<CONF
+          [global]
+            workgroup = WORKGROUP
+            map to guest = Bad User
+            server min protocol = ${{ matrix.minp }}
+            server max protocol = ${{ matrix.maxp }}
+            ntlm auth = yes
+            lanman auth = no
+          [pub]
+            path = /srv/pub
+            guest ok = yes
+            read only = yes
+          [priv]
+            path = /srv/priv
+            valid users = testuser
+            read only = yes
+          CONF
+          sudo systemctl restart smbd
+          sleep 2
+          sudo systemctl status smbd --no-pager | head -5
+          testparm -s 2>/dev/null | grep -i protocol || true
+
+      - name: Run tests
+        env:
+          SMB_TEST_HOST: 127.0.0.1
+          SMB_TEST_DIR: /srv/pub
+        run: ./gradlew testDebugUnitTest --stacktrace

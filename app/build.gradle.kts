@@ -63,6 +63,18 @@ android {
         abortOnError = false
         checkReleaseBuilds = false
     }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+}
+
+tasks.withType<Test>().configureEach {
+    testLogging {
+        events("passed", "failed", "skipped")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+        showStandardStreams = true
+    }
 }
 
 dependencies {
@@ -72,4 +84,6 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.5.1")
     // NAS（Windows共有 / SMB）にアクセスするライブラリ。古いNAS向けにSMB1にも対応
     implementation("eu.agno3.jcifs:jcifs-ng:2.1.10")
+
+    testImplementation("junit:junit:4.13.2")
 }
