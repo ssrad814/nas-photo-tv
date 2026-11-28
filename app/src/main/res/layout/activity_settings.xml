@@ -1,0 +1,155 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bg"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:paddingStart="56dp"
+        android:paddingTop="28dp"
+        android:paddingEnd="56dp"
+        android:paddingBottom="40dp">
+
+        <!-- 左：入力欄 -->
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="NAS の接続設定"
+                android:textColor="@color/accent"
+                android:textSize="24sp"
+                android:textStyle="bold" />
+
+            <TextView
+                style="@style/SettingLabel"
+                android:text="NAS のアドレス（例：192.168.1.20 や LS220D123）" />
+
+            <EditText
+                android:id="@+id/host"
+                style="@style/SettingField"
+                android:background="@drawable/field_bg"
+                android:inputType="textUri"
+                android:padding="10dp" />
+
+            <TextView
+                style="@style/SettingLabel"
+                android:text="共有フォルダ名（例：share、disk1、photo）" />
+
+            <EditText
+                android:id="@+id/share"
+                style="@style/SettingField"
+                android:background="@drawable/field_bg"
+                android:inputType="text"
+                android:padding="10dp" />
+
+            <TextView
+                style="@style/SettingLabel"
+                android:text="最初に開くフォルダ（空欄なら共有フォルダの一番上／例：写真/子ども）" />
+
+            <EditText
+                android:id="@+id/folder"
+                style="@style/SettingField"
+                android:background="@drawable/field_bg"
+                android:inputType="text"
+                android:padding="10dp" />
+
+            <TextView
+                style="@style/SettingLabel"
+                android:text="ユーザー名（だれでも見られる共有なら空欄）" />
+
+            <EditText
+                android:id="@+id/user"
+                style="@style/SettingField"
+                android:background="@drawable/field_bg"
+                android:inputType="text"
+                android:padding="10dp" />
+
+            <TextView
+                style="@style/SettingLabel"
+                android:text="パスワード" />
+
+            <EditText
+                android:id="@+id/password"
+                style="@style/SettingField"
+                android:background="@drawable/field_bg"
+                android:imeOptions="actionDone"
+                android:inputType="textPassword"
+                android:padding="10dp" />
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/save"
+                    style="@style/TvButton"
+                    android:text="保存して開く" />
+
+                <Button
+                    android:id="@+id/test"
+                    style="@style/TvButton"
+                    android:text="接続テスト" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- 右：補助ボタンと結果表示 -->
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="40dp"
+            android:layout_weight="0.8"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="わからないときは"
+                android:textColor="@color/subtext"
+                android:textSize="16sp" />
+
+            <Button
+                android:id="@+id/scan"
+                style="@style/TvButton"
+                android:layout_marginTop="12dp"
+                android:text="① 家のネットワークから NAS を探す" />
+
+            <Button
+                android:id="@+id/shares"
+                style="@style/TvButton"
+                android:text="② 共有フォルダの一覧を取得" />
+
+            <TextView
+                android:id="@+id/status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:background="@drawable/thumb_bg"
+                android:lineSpacingExtra="4dp"
+                android:minHeight="120dp"
+                android:padding="16dp"
+                android:textColor="@color/text"
+                android:textSize="15sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:lineSpacingExtra="3dp"
+                android:text="・このアプリは NAS を「見るだけ」で、写真や動画を書き換えたり消したりしません。\n・文字入力は、スマホの「Amazon Fire TV」アプリのキーボードを使うと楽です。"
+                android:textColor="@color/subtext"
+                android:textSize="13sp" />
+        </LinearLayout>
+    </LinearLayout>
+</ScrollView>

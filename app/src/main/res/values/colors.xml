@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg">#FF14161C</color>
+    <color name="surface">#FF232733</color>
+    <color name="surface_light">#FF2E3341</color>
+    <color name="accent">#FFFF8A65</color>
+    <color name="focus">#FFFFC46B</color>
+    <color name="text">#FFFFFFFF</color>
+    <color name="subtext">#FFB3B9C6</color>
+    <color name="folder">#FFFFC46B</color>
+    <color name="overlay">#B3000000</color>
+</resources>

@@ -1,0 +1,50 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Build release APK
+        run: ./gradlew assembleRelease --stacktrace
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/release/app-release.apk ouchi-album.apk
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: apk
+          path: ouchi-album.apk
+
+      # Fire TV の Downloader アプリからは、いつも同じURLで最新版を取れる：
+      # https://github.com/ssrad814/nas-photo-tv/releases/latest/download/ouchi-album.apk
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v1.0.${GITHUB_RUN_NUMBER}" ouchi-album.apk \
+            --title "おうちアルバム 1.0.${GITHUB_RUN_NUMBER}" \
+            --notes "コミット ${GITHUB_SHA::7} から自動ビルド" \
+            --target "${GITHUB_SHA}" \
+            --latest

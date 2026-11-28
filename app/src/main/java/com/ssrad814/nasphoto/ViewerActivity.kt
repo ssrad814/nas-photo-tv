@@ -1,0 +1,477 @@
+package com.ssrad814.nasphoto
+
+import android.app.Activity
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.LruCache
+import android.view.KeyEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.ImageView
+import android.widget.ProgressBar
+import android.widget.TextView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.datasource.DataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.ui.PlayerView
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+/** 写真・動画の全画面表示（左右で前後、▶❚❚でスライドショー） */
+class ViewerActivity : Activity() {
+
+    companion object {
+        const val EXTRA_INDEX = "index"
+    }
+
+    private lateinit var image: ImageView
+    private lateinit var playerView: PlayerView
+    private lateinit var progress: ProgressBar
+    private lateinit var centerMsg: TextView
+    private lateinit var badge: TextView
+    private lateinit var info: View
+    private lateinit var infoTitle: TextView
+    private lateinit var infoSub: TextView
+
+    private var items: List<Entry> = emptyList()
+
+    @Volatile
+    private var index = 0
+    private var player: ExoPlayer? = null
+    private var slideshow = false
+    private var token = 0
+    private var consumedKeyCode = -1
+    private var screenW = 1920
+    private var screenH = 1080
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val loader = Executors.newFixedThreadPool(2)
+    private val loading = HashMap<String, MutableList<(Bitmap?) -> Unit>>()
+    private val cache = object : LruCache<String, Bitmap>(
+        (min(Runtime.getRuntime().maxMemory() / 4, 96L * 1024 * 1024) / 1024).toInt(),
+    ) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
+    }
+    private val dateFormat = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.JAPAN)
+
+    private val hideInfo = Runnable { info.animate().alpha(0f).setDuration(300).start() }
+    private val hideBadge = Runnable { badge.visibility = View.GONE }
+    private val hideCenter = Runnable { centerMsg.visibility = View.GONE }
+    private val nextSlide = Runnable { if (slideshow) advanceSlideshow() }
+
+    /** 動画のときに表示するサムネイル（ポスター） */
+    private val posterTarget = object : Thumbs.Target {
+        override val boundKey: String?
+            get() = items.getOrNull(index)?.takeIf { it.kind == Kind.VIDEO }?.key
+
+        override fun onThumb(key: String, bmp: Bitmap?, final: Boolean) {
+            if (bmp != null && key == boundKey && player == null) image.setImageBitmap(bmp)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Thumbs.init(applicationContext)
+        setContentView(R.layout.activity_viewer)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        image = findViewById(R.id.image)
+        playerView = findViewById(R.id.player)
+        progress = findViewById(R.id.progress)
+        centerMsg = findViewById(R.id.center_msg)
+        badge = findViewById(R.id.badge)
+        info = findViewById(R.id.info)
+        infoTitle = findViewById(R.id.info_title)
+        infoSub = findViewById(R.id.info_sub)
+
+        playerView.setShowNextButton(false)
+        playerView.setShowPreviousButton(false)
+        playerView.setShowShuffleButton(false)
+        playerView.setShowSubtitleButton(false)
+        playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+        playerView.setControllerShowTimeoutMs(3000)
+
+        val dm = resources.displayMetrics
+        screenW = max(dm.widthPixels, dm.heightPixels).coerceAtLeast(640)
+        screenH = min(dm.widthPixels, dm.heightPixels).coerceAtLeast(360)
+
+        items = Session.items
+        if (items.isEmpty()) {
+            finish()
+            return
+        }
+        show(intent.getIntExtra(EXTRA_INDEX, 0).coerceIn(0, items.size - 1))
+    }
+
+    override fun onStop() {
+        super.onStop()
+        stopSlideshow()
+        stopVideo()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        handler.removeCallbacksAndMessages(null)
+        loader.shutdownNow()
+        cache.evictAll()
+    }
+
+    // ---- 表示 ----
+
+    private fun show(i: Int) {
+        if (items.isEmpty()) return
+        index = i.coerceIn(0, items.size - 1)
+        stopVideo()
+        handler.removeCallbacks(nextSlide)
+        val t = ++token
+        val e = items[index]
+        centerMsg.visibility = View.GONE
+        updateInfo(e)
+        when (e.kind) {
+            Kind.IMAGE -> {
+                val full = cache.get(e.key)
+                if (full != null) {
+                    progress.visibility = View.GONE
+                    image.setImageBitmap(full)
+                    onImageShown()
+                } else {
+                    // 高画質が読み込めるまでは、サムネイルを仮に表示
+                    image.setImageBitmap(Thumbs.cached(e.key))
+                    progress.visibility = View.VISIBLE
+                    loadFull(e) { bmp ->
+                        if (t != token) return@loadFull
+                        progress.visibility = View.GONE
+                        if (bmp != null) {
+                            image.setImageBitmap(bmp)
+                        } else {
+                            val hint = if (e.isHeif) "\n（HEIC 形式はこの Fire TV では表示できない場合があります）" else ""
+                            showCenter("この写真は表示できませんでした。$hint", 0)
+                        }
+                        onImageShown()
+                    }
+                }
+                prefetch(index + 1)
+                prefetch(index - 1)
+            }
+            Kind.VIDEO -> {
+                progress.visibility = View.GONE
+                val poster = Thumbs.cached(e.key)
+                image.setImageBitmap(poster)
+                if (poster == null) Thumbs.request(e, posterTarget)
+                if (slideshow) {
+                    if (Prefs.slideshowVideos(this)) playVideo() else advanceSlideshow()
+                } else {
+                    showCenter("▶  決定ボタンで再生", 0)
+                }
+                prefetch(index + 1)
+            }
+            Kind.FOLDER -> {}
+        }
+    }
+
+    private fun updateInfo(e: Entry) {
+        infoTitle.text = e.name
+        val parts = ArrayList<String>()
+        parts.add("${index + 1} / ${items.size}")
+        if (e.modified > 0) parts.add(dateFormat.format(Date(e.modified)))
+        if (e.size > 0) parts.add(String.format(Locale.JAPAN, "%.1f MB", e.size / 1024.0 / 1024.0))
+        infoSub.text = parts.joinToString("　　")
+        showInfo(if (slideshow) 1500L else 3500L)
+    }
+
+    private fun showInfo(durationMs: Long = 3500L) {
+        handler.removeCallbacks(hideInfo)
+        info.animate().cancel()
+        info.alpha = 1f
+        handler.postDelayed(hideInfo, durationMs)
+    }
+
+    private fun showCenter(text: String, autoHideMs: Long) {
+        handler.removeCallbacks(hideCenter)
+        centerMsg.text = text
+        centerMsg.visibility = View.VISIBLE
+        if (autoHideMs > 0) handler.postDelayed(hideCenter, autoHideMs)
+    }
+
+    private fun showBadge(text: String) {
+        handler.removeCallbacks(hideBadge)
+        badge.text = text
+        badge.visibility = View.VISIBLE
+        handler.postDelayed(hideBadge, 3000)
+    }
+
+    private fun onImageShown() {
+        if (slideshow) {
+            handler.removeCallbacks(nextSlide)
+            handler.postDelayed(nextSlide, Prefs.slideshowSec(this) * 1000L)
+        }
+    }
+
+    // ---- 写真の読み込み（全画面用） ----
+
+    private fun loadFull(e: Entry, cb: ((Bitmap?) -> Unit)?) {
+        cache.get(e.key)?.let {
+            cb?.invoke(it)
+            return
+        }
+        val waiting = loading[e.key]
+        if (waiting != null) {
+            if (cb != null) waiting.add(cb)
+            return
+        }
+        val list = ArrayList<(Bitmap?) -> Unit>()
+        if (cb != null) list.add(cb)
+        loading[e.key] = list
+        val myIndex = items.indexOf(e)
+        val w = screenW
+        val h = screenH
+        loader.execute {
+            // 先に進んでしまった写真は読み込まない（通信量の節約）
+            val bmp: Bitmap? = if (abs(myIndex - index) > 2) {
+                null
+            } else {
+                try {
+                    val bytes = readAllBytes(e.file, e.size)
+                    Images.decode(bytes, e.isHeif, w, h, crop = false)?.let { Images.scaleToFit(it, w, h) }
+                } catch (t: Throwable) {
+                    null
+                }
+            }
+            runOnUiThread {
+                if (bmp != null) cache.put(e.key, bmp)
+                val cbs = loading.remove(e.key)
+                cbs?.forEach { it(bmp) }
+            }
+        }
+    }
+
+    private fun prefetch(i: Int) {
+        val e = items.getOrNull(i) ?: return
+        if (e.kind == Kind.IMAGE) loadFull(e, null)
+    }
+
+    // ---- 動画 ----
+
+    private fun playVideo() {
+        val e = items.getOrNull(index) ?: return
+        if (e.kind != Kind.VIDEO) return
+        stopVideo()
+        handler.removeCallbacks(hideCenter)
+        centerMsg.visibility = View.GONE
+        val uri = Uri.Builder().scheme("nas").authority("media").appendPath(e.name).build()
+        val factory = DataSource.Factory { SmbDataSource(e.file, e.size, uri) }
+        val source = ProgressiveMediaSource.Factory(factory).createMediaSource(MediaItem.fromUri(uri))
+        val p = ExoPlayer.Builder(this)
+            .setSeekBackIncrementMs(10_000)
+            .setSeekForwardIncrementMs(10_000)
+            .build()
+        p.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                // プレーヤーのコールバック内で解放しないよう、いったん後回しにする
+                if (playbackState == Player.STATE_ENDED) handler.post { if (player === p) onVideoEnded() }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                handler.post { if (player === p) onVideoError(error) }
+            }
+        })
+        p.setMediaSource(source)
+        p.prepare()
+        p.playWhenReady = true
+        player = p
+        playerView.player = p
+        playerView.visibility = View.VISIBLE
+        image.visibility = View.INVISIBLE
+        info.alpha = 0f
+        playerView.requestFocus()
+    }
+
+    private fun stopVideo() {
+        val p = player ?: return
+        player = null
+        playerView.player = null
+        try {
+            p.release()
+        } catch (ignored: Exception) {
+        }
+        playerView.visibility = View.GONE
+        image.visibility = View.VISIBLE
+    }
+
+    private fun onVideoEnded() {
+        if (slideshow) {
+            advanceSlideshow()
+        } else {
+            stopVideo()
+            showCenter("▶  もう一度見るには決定ボタン", 0)
+        }
+    }
+
+    private fun onVideoError(error: PlaybackException) {
+        stopVideo()
+        val reason = when (error.errorCode / 1000) {
+            4 -> "この動画の形式（コーデック）は Fire TV で再生できません。"
+            3 -> "この動画ファイルの形式を読み取れませんでした。"
+            2 -> "NAS から読み込めませんでした。"
+            else -> "再生できませんでした。"
+        }
+        showCenter("$reason\n（${error.errorCodeName}）", 0)
+        if (slideshow) {
+            handler.removeCallbacks(nextSlide)
+            handler.postDelayed(nextSlide, 3000)
+        }
+    }
+
+    // ---- スライドショー ----
+
+    private fun toggleSlideshow() {
+        if (slideshow) {
+            stopSlideshow()
+            showBadge("スライドショーを止めました")
+        } else {
+            startSlideshow()
+        }
+    }
+
+    private fun startSlideshow() {
+        slideshow = true
+        val sec = Prefs.slideshowSec(this)
+        showBadge("スライドショー（${sec}秒ごと）　▶❚❚ / 戻る で停止")
+        val e = items.getOrNull(index)
+        if (e == null || e.kind == Kind.VIDEO) {
+            if (e != null && Prefs.slideshowVideos(this)) playVideo() else advanceSlideshow()
+        } else {
+            onImageShown()
+        }
+    }
+
+    private fun stopSlideshow() {
+        slideshow = false
+        handler.removeCallbacks(nextSlide)
+    }
+
+    /** 次の写真へ（最後まで行ったら最初に戻る） */
+    private fun advanceSlideshow() {
+        val n = items.size
+        val withVideos = Prefs.slideshowVideos(this)
+        for (step in 1..n) {
+            val j = (index + step) % n
+            val e = items[j]
+            if (e.kind == Kind.IMAGE || (withVideos && e.kind == Kind.VIDEO)) {
+                show(j)
+                return
+            }
+        }
+        stopSlideshow()
+        showBadge("スライドショーで表示できる写真がありません")
+    }
+
+    private fun navigate(delta: Int) {
+        val j = index + delta
+        if (j < 0) {
+            showCenter("最初の写真です", 1200)
+            return
+        }
+        if (j >= items.size) {
+            showCenter("最後の写真です", 1200)
+            return
+        }
+        show(j)
+    }
+
+    // ---- リモコン操作 ----
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val code = event.keyCode
+        if (code == KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(event)
+
+        // 直前に自分で処理したキーの「離した」イベントは捨てる
+        if (event.action == KeyEvent.ACTION_UP && code == consumedKeyCode) {
+            consumedKeyCode = -1
+            return true
+        }
+
+        val p = player
+        if (p != null) {
+            // 動画再生中：操作パネルが出ていないときは ←→ で10秒移動、決定で一時停止/再生
+            if (event.action == KeyEvent.ACTION_DOWN && !playerView.isControllerFullyVisible) {
+                val handled = when (code) {
+                    KeyEvent.KEYCODE_DPAD_LEFT -> { p.seekBack(); true }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> { p.seekForward(); true }
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                        if (p.isPlaying) p.pause() else p.play()
+                        true
+                    }
+                    else -> false
+                }
+                if (handled) {
+                    consumedKeyCode = code
+                    playerView.showController()
+                    return true
+                }
+            }
+            return playerView.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
+        }
+
+        if (event.action != KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(event)
+        val current = items.getOrNull(index)
+        val handled = when (code) {
+            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                navigate(+1)
+                true
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                navigate(-1)
+                true
+            }
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                if (current?.kind == Kind.VIDEO) playVideo() else showInfo()
+                true
+            }
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE,
+            KeyEvent.KEYCODE_MENU -> {
+                if (current?.kind == Kind.VIDEO && !slideshow && code != KeyEvent.KEYCODE_MENU) playVideo() else toggleSlideshow()
+                true
+            }
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                showInfo()
+                true
+            }
+            else -> false
+        }
+        if (handled) {
+            consumedKeyCode = code
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (slideshow) {
+            stopSlideshow()
+            stopVideo()
+            showBadge("スライドショーを止めました")
+            return
+        }
+        if (player != null) {
+            stopVideo()
+            showCenter("▶  決定ボタンで再生", 0)
+            return
+        }
+        Session.lastViewedKey = items.getOrNull(index)?.key
+        @Suppress("DEPRECATION")
+        super.onBackPressed()
+    }
+}
