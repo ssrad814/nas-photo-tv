@@ -13,9 +13,11 @@ import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -285,6 +287,13 @@ class ViewerActivity : Activity() {
             override fun onPlayerError(error: PlaybackException) {
                 handler.post { if (player === p) onVideoError(error) }
             }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                // 映像はあるのに、この端末で再生できる形式がない（古いデジカメの MJPEG など）
+                if (tracks.containsType(C.TRACK_TYPE_VIDEO) && !tracks.isTypeSupported(C.TRACK_TYPE_VIDEO, true)) {
+                    handler.post { if (player === p) onUnsupportedVideo() }
+                }
+            }
         })
         p.setMediaSource(source)
         p.prepare()
@@ -315,6 +324,15 @@ class ViewerActivity : Activity() {
         } else {
             stopVideo()
             showCenter("▶  もう一度見るには決定ボタン", 0)
+        }
+    }
+
+    private fun onUnsupportedVideo() {
+        stopVideo()
+        showCenter("この動画の形式（コーデック）は Fire TV で再生できません。", 0)
+        if (slideshow) {
+            handler.removeCallbacks(nextSlide)
+            handler.postDelayed(nextSlide, 3000)
         }
     }
 
