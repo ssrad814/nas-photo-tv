@@ -13,6 +13,7 @@ import androidx.exifinterface.media.ExifInterface
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingDeque
@@ -126,11 +127,12 @@ object Thumbs {
         }
     }
 
-    private fun finish(key: String, bmp: Bitmap?) {
+    /** permanent=false：通信エラーなど一時的な失敗。次に表示したときにもう一度作る */
+    private fun finish(key: String, bmp: Bitmap?, permanent: Boolean = true) {
         if (bmp != null) {
             mem.put(key, bmp)
             mem.remove(key + "_s")
-        } else {
+        } else if (permanent) {
             failed.add(key)
         }
         inFlight.remove(key)
@@ -155,7 +157,7 @@ object Thumbs {
                 Kind.FOLDER -> finish(key, null)
             }
         } catch (t: Throwable) {
-            finish(key, null)
+            finish(key, null, permanent = t !is IOException)
         }
     }
 

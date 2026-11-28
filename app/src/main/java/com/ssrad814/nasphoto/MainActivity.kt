@@ -83,6 +83,7 @@ class MainActivity : Activity() {
             }
             Nas.reset()
             Thumbs.cancelPending()
+            Thumbs.clearMemory() // 設定変更前の失敗記録を消して作り直せるようにする
             openRoot()
             return
         }
