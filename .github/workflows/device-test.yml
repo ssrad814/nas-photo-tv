@@ -65,29 +65,21 @@ jobs:
           CONF
           sudo systemctl restart smbd
 
-      - name: Start emulator
-        run: |
-          SDK=$ANDROID_HOME
-          IMG="system-images;android-${{ matrix.api }};default;x86_64"
-          yes | $SDK/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
-          $SDK/cmdline-tools/latest/bin/sdkmanager --install "emulator" "platform-tools" "$IMG" > /dev/null
-          echo no | $SDK/cmdline-tools/latest/bin/avdmanager create avd -n test -k "$IMG" -d pixel --force
-          nohup $SDK/emulator/emulator -avd test -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 3072 > emulator.log 2>&1 &
-          $SDK/platform-tools/adb wait-for-device
-          for i in $(seq 1 120); do
-            if [ "$($SDK/platform-tools/adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then echo "booted after $i"; break; fi
-            sleep 5
-          done
-          $SDK/platform-tools/adb shell settings put global window_animation_scale 0
-          $SDK/platform-tools/adb shell settings put global transition_animation_scale 0
-          $SDK/platform-tools/adb shell settings put global animator_duration_scale 0
+      - name: Run device tests on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: default
+          arch: x86_64
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot
+          disable-animations: true
+          emulator-boot-timeout: 900
+          script: |
+            ./gradlew connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.smbHost=10.0.2.2 --stacktrace || touch /tmp/failed
+            adb logcat -d -s MediaTest:I | tail -150
+            test ! -f /tmp/failed
 
-      - name: Run device tests
-        run: ./gradlew connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.smbHost=10.0.2.2 --stacktrace
-
-      - name: Show results
+      - name: Show failures
         if: always()
         run: |
-          $ANDROID_HOME/platform-tools/adb logcat -d -s MediaTest:I | tail -80 || true
-          find app/build/outputs/androidTest-results -name "*.xml" -exec grep -h -o 'testcase name="[^"]*"[^>]*' {} \; || true
-          find app/build/outputs/androidTest-results -name "*.xml" -exec grep -h -A3 "<failure" {} \; | head -80 || true
+          find app/build/outputs/androidTest-results -name "*.xml" -exec grep -h -A6 "<failure" {} \; | head -120 || true

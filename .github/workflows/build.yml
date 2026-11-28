@@ -3,6 +3,14 @@ name: Build APK
 on:
   push:
     branches: [main]
+    # アプリ本体が変わったときだけ新しい版を作る（テストだけの変更では作らない）
+    paths:
+      - "app/src/main/**"
+      - "app/build.gradle.kts"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - "gradle/**"
+      - ".github/workflows/build.yml"
   workflow_dispatch:
 
 permissions:
