@@ -171,9 +171,10 @@ object Thumbs {
             if (small != null) {
                 if (small.width >= W * 3 / 4) {
                     // 十分きれいなのでこれで完成
-                    diskPut(key, small)
+                    val done = Images.scaleToCover(small, W, H)
+                    diskPut(key, done)
                     diskDelete(key + "_s")
-                    finish(key, small)
+                    finish(key, done)
                     return
                 }
                 mem.put(key + "_s", small)
@@ -316,6 +317,12 @@ object Thumbs {
         mem.evictAll()
         failed.clear()
         Thread { dir.listFiles()?.forEach { it.delete() } }.start()
+    }
+
+    /** メモリ上のサムネイルを捨てる（テスト用） */
+    fun clearMemory() {
+        mem.evictAll()
+        failed.clear()
     }
 
     fun diskUsageMb(): Long = (dir.listFiles()?.sumOf { it.length() } ?: 0L) / (1024 * 1024)

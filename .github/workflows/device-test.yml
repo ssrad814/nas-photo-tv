@@ -1,0 +1,93 @@
+name: 端末テスト（エミュレーター）
+
+# Android エミュレーター上で、サムネイル作成・写真の表示用読み込み・動画再生を確かめる。
+# Fire OS 7 = Android 9（API 28）、Fire OS 8 = Android 11（API 30）
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "app/src/**"
+      - ".github/workflows/device-test.yml"
+      - "tools/**"
+
+jobs:
+  device-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [28, 30]
+    name: Android API ${{ matrix.api }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Make test media and start Samba
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq samba ffmpeg > /dev/null
+          pip install -q pillow piexif pillow-heif
+          mkdir -p media
+          python3 tools/make_media.py media
+          # 動画：H.264（moov が後ろ）、HEVC の MOV、MPEG-TS、MJPEG の AVI（.THM あり / なし）
+          ffmpeg -loglevel error -f lavfi -i testsrc=size=1280x720:rate=30 -f lavfi -i sine=frequency=440 -t 8 -c:v libx264 -pix_fmt yuv420p -c:a aac media/clip.mp4
+          ffmpeg -loglevel error -f lavfi -i testsrc=size=1920x1080:rate=30 -f lavfi -i sine=frequency=660 -t 6 -c:v libx265 -tag:v hvc1 -pix_fmt yuv420p -c:a aac media/clip_hevc.mov
+          ffmpeg -loglevel error -f lavfi -i testsrc=size=1280x720:rate=30 -f lavfi -i sine=frequency=550 -t 6 -c:v libx264 -pix_fmt yuv420p -c:a ac3 -f mpegts media/clip.mts
+          ffmpeg -loglevel error -f lavfi -i testsrc=size=640x480:rate=30 -t 4 -c:v mjpeg -q:v 5 media/old.avi
+          ffmpeg -loglevel error -f lavfi -i testsrc=size=640x480:rate=30 -t 4 -c:v mjpeg -q:v 5 media/nothm.avi
+          ls -la media
+          sudo mkdir -p /srv/pub
+          sudo cp -r media /srv/pub/
+          sudo chmod -R a+rX /srv
+          sudo tee /etc/samba/smb.conf > /dev/null <<CONF
+          [global]
+            workgroup = WORKGROUP
+            map to guest = Bad User
+            server min protocol = SMB2
+          [pub]
+            path = /srv/pub
+            guest ok = yes
+            read only = yes
+          CONF
+          sudo systemctl restart smbd
+
+      - name: Start emulator
+        run: |
+          SDK=$ANDROID_HOME
+          IMG="system-images;android-${{ matrix.api }};default;x86_64"
+          yes | $SDK/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
+          $SDK/cmdline-tools/latest/bin/sdkmanager --install "emulator" "platform-tools" "$IMG" > /dev/null
+          echo no | $SDK/cmdline-tools/latest/bin/avdmanager create avd -n test -k "$IMG" -d pixel --force
+          nohup $SDK/emulator/emulator -avd test -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 3072 > emulator.log 2>&1 &
+          $SDK/platform-tools/adb wait-for-device
+          for i in $(seq 1 120); do
+            if [ "$($SDK/platform-tools/adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then echo "booted after $i"; break; fi
+            sleep 5
+          done
+          $SDK/platform-tools/adb shell settings put global window_animation_scale 0
+          $SDK/platform-tools/adb shell settings put global transition_animation_scale 0
+          $SDK/platform-tools/adb shell settings put global animator_duration_scale 0
+
+      - name: Run device tests
+        run: ./gradlew connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.smbHost=10.0.2.2 --stacktrace
+
+      - name: Show results
+        if: always()
+        run: |
+          $ANDROID_HOME/platform-tools/adb logcat -d -s MediaTest:I | tail -80 || true
+          find app/build/outputs/androidTest-results -name "*.xml" -exec grep -h -o 'testcase name="[^"]*"[^>]*' {} \; || true
+          find app/build/outputs/androidTest-results -name "*.xml" -exec grep -h -A3 "<failure" {} \; | head -80 || true
