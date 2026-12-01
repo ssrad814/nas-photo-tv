@@ -2,9 +2,12 @@ package com.ssrad814.nasphoto
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.res.Configuration
 import android.os.Bundle
+import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.TextView
 import java.util.concurrent.Executors
 
@@ -46,7 +49,7 @@ class SettingsActivity : Activity() {
         password.setText(c.password)
 
         status.text = "NAS のアドレスと共有フォルダ名を入れて「接続テスト」を押してください。\n" +
-            "わからないときは右の ① → ② の順に押すと探せます。"
+            "わからないときは「① NAS を探す」→「② 共有フォルダの一覧」の順に押すと探せます。"
 
         save.setOnClickListener { saveAndClose() }
         test.setOnClickListener { runTest() }
@@ -54,6 +57,37 @@ class SettingsActivity : Activity() {
         shares.setOnClickListener { runShares() }
 
         if (c.host.isBlank()) host.requestFocus() else save.requestFocus()
+        applyLayout()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyLayout()
+    }
+
+    /** 縦向きのタブレットなど幅が狭いときは、左右 2 列をやめて上下に並べる（テレビはこれまでどおり 2 列） */
+    private fun applyLayout() {
+        val dm = resources.displayMetrics
+        val narrow = dm.widthPixels / dm.density < 900
+        val row: LinearLayout = findViewById(R.id.settings_row)
+        val left: View = findViewById(R.id.left_col)
+        val right: View = findViewById(R.id.right_col)
+        val d = dm.density
+        row.orientation = if (narrow) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        val pad = ((if (narrow) 24 else 56) * d).toInt()
+        row.setPadding(pad, row.paddingTop, pad, row.paddingBottom)
+        left.layoutParams = LinearLayout.LayoutParams(
+            if (narrow) LinearLayout.LayoutParams.MATCH_PARENT else 0,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            if (narrow) 0f else 1f,
+        )
+        right.layoutParams = LinearLayout.LayoutParams(
+            if (narrow) LinearLayout.LayoutParams.MATCH_PARENT else 0,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            if (narrow) 0f else 0.8f,
+        ).apply {
+            if (narrow) topMargin = (24 * d).toInt() else marginStart = (40 * d).toInt()
+        }
     }
 
     override fun onDestroy() {

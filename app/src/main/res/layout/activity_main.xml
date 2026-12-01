@@ -44,10 +44,18 @@
             android:textColor="@color/subtext"
             android:textSize="13sp" />
 
+        <!-- テレビ：説明表示だけ（リモコンの≡ボタンで開く）／タブレット：タップで開くボタン -->
         <TextView
+            android:id="@+id/menu_button"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginStart="16dp"
+            android:clickable="true"
+            android:focusable="false"
+            android:paddingStart="12dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="6dp"
             android:text="≡ ボタン：メニュー"
             android:textColor="@color/subtext"
             android:textSize="13sp" />

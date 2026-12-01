@@ -3,6 +3,7 @@ package com.ssrad814.nasphoto
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.View
@@ -18,7 +19,8 @@ import java.util.concurrent.Executors
 class MainActivity : Activity() {
 
     companion object {
-        const val SPAN = 5
+        /** テレビでの列数（これまでと同じ） */
+        const val TV_SPAN = 5
     }
 
     private class Frame(val dir: SmbFile, val path: List<String>, val focus: Int)
@@ -57,15 +59,46 @@ class MainActivity : Activity() {
         retryBtn = findViewById(R.id.retry)
         settingsBtn = findViewById(R.id.open_settings)
 
-        adapter = TileAdapter(SPAN, { pos -> onItemClick(pos) }, { pos -> focusedPos = pos })
-        grid.layoutManager = GridLayoutManager(this, SPAN)
+        val span = spanCount()
+        adapter = TileAdapter({ pos -> onItemClick(pos) }, { pos -> focusedPos = pos })
+        grid.layoutManager = GridLayoutManager(this, span)
         grid.adapter = adapter
         grid.setHasFixedSize(true)
         grid.itemAnimator = null
-        grid.setItemViewCacheSize(SPAN * 4)
+        grid.setItemViewCacheSize(span * 4)
 
         retryBtn.setOnClickListener { retryAction?.invoke() }
         settingsBtn.setOnClickListener { openSettings() }
+
+        // タブレットでは画面上の「≡ メニュー」をタップして開く
+        val menuButton: TextView = findViewById(R.id.menu_button)
+        if (!Device.isTv(this)) {
+            menuButton.text = "≡ メニュー"
+            menuButton.textSize = 16f
+            menuButton.setTextColor(getColor(R.color.text))
+            menuButton.setBackgroundResource(R.drawable.button_bg)
+            menuButton.setOnClickListener { showMenu() }
+        }
+    }
+
+    /** 列数：テレビは 5 列のまま。タブレットは画面の幅に合わせる（横向き 6 列前後・縦向き 4 列前後） */
+    private fun spanCount(): Int {
+        if (Device.isTv(this)) return TV_SPAN
+        val dm = resources.displayMetrics
+        val widthDp = dm.widthPixels / dm.density
+        return (widthDp / 190f).toInt().coerceIn(2, 8)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // タブレットを回転したら列数を変える
+        val lm = grid.layoutManager as GridLayoutManager
+        val span = spanCount()
+        if (lm.spanCount != span) {
+            val first = lm.findFirstVisibleItemPosition()
+            lm.spanCount = span
+            if (first >= 0) grid.scrollToPosition(first)
+        }
     }
 
     override fun onStart() {
@@ -362,11 +395,19 @@ class MainActivity : Activity() {
             .setMessage(
                 "バージョン $version\n\n" +
                     "NAS の写真・動画を見るだけのアプリです（NAS 内のファイルを変更・削除しません）。\n\n" +
-                    "操作：\n" +
-                    "・決定：開く／再生\n" +
-                    "・戻る：前のフォルダへ\n" +
-                    "・≡：メニュー\n" +
-                    "・写真表示中の ▶❚❚：スライドショー開始／停止"
+                    if (Device.isTv(this)) {
+                        "操作（リモコン）：\n" +
+                            "・決定：開く／再生\n" +
+                            "・戻る：前のフォルダへ\n" +
+                            "・≡：メニュー\n" +
+                            "・写真表示中の ▶❚❚：スライドショー開始／停止"
+                    } else {
+                        "操作（タッチ）：\n" +
+                            "・タップ：開く／動画を再生\n" +
+                            "・写真を左右にスワイプ：前後の写真へ\n" +
+                            "・写真をタップ：ボタン（前・スライドショー・次）を表示\n" +
+                            "・戻る：前のフォルダへ"
+                    }
             )
             .setPositiveButton("閉じる", null)
             .show()

@@ -7,9 +7,12 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
+import android.view.GestureDetector
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.ImageView
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -56,6 +59,10 @@ class ViewerActivity : Activity() {
     private var consumedKeyCode = -1
     private var screenW = 1920
     private var screenH = 1080
+    private var isTv = true
+    private lateinit var touchBar: View
+    private lateinit var btnSlideshow: Button
+    private lateinit var gestures: GestureDetector
 
     private val handler = Handler(Looper.getMainLooper())
     private val loader = Executors.newFixedThreadPool(2)
@@ -68,6 +75,7 @@ class ViewerActivity : Activity() {
     private val dateFormat = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.JAPAN)
 
     private val hideInfo = Runnable { info.animate().alpha(0f).setDuration(300).start() }
+    private val hideTouchBar = Runnable { touchBar.visibility = View.GONE }
     private val hideBadge = Runnable { badge.visibility = View.GONE }
     private val hideCenter = Runnable { centerMsg.visibility = View.GONE }
     private val nextSlide = Runnable { if (slideshow) advanceSlideshow() }
@@ -105,8 +113,14 @@ class ViewerActivity : Activity() {
         playerView.setControllerShowTimeoutMs(3000)
 
         val dm = resources.displayMetrics
+        isTv = Device.isTv(this)
         screenW = max(dm.widthPixels, dm.heightPixels).coerceAtLeast(640)
         screenH = min(dm.widthPixels, dm.heightPixels).coerceAtLeast(360)
+        if (!isTv) {
+            // タブレットは縦横どちらにも回せるので、長い辺の正方形に収まる大きさで読む
+            screenH = screenW
+        }
+        setupTouch()
 
         items = Session.items
         if (items.isEmpty()) {
@@ -174,7 +188,7 @@ class ViewerActivity : Activity() {
                 if (slideshow) {
                     if (Prefs.slideshowVideos(this)) playVideo() else advanceSlideshow()
                 } else {
-                    showCenter("▶  決定ボタンで再生", 0)
+                    showCenter(playHint(), 0)
                 }
                 prefetch(index + 1)
             }
@@ -323,7 +337,7 @@ class ViewerActivity : Activity() {
             advanceSlideshow()
         } else {
             stopVideo()
-            showCenter("▶  もう一度見るには決定ボタン", 0)
+            showCenter(if (isTv) "▶  もう一度見るには決定ボタン" else "▶  タップでもう一度再生", 0)
         }
     }
 
@@ -365,7 +379,8 @@ class ViewerActivity : Activity() {
     private fun startSlideshow() {
         slideshow = true
         val sec = Prefs.slideshowSec(this)
-        showBadge("スライドショー（${sec}秒ごと）　▶❚❚ / 戻る で停止")
+        showBadge(if (isTv) "スライドショー（${sec}秒ごと）　▶❚❚ / 戻る で停止" else "スライドショー（${sec}秒ごと）　画面タップ → 停止ボタン")
+        updateSlideshowButton()
         val e = items.getOrNull(index)
         if (e == null || e.kind == Kind.VIDEO) {
             if (e != null && Prefs.slideshowVideos(this)) playVideo() else advanceSlideshow()
@@ -377,6 +392,7 @@ class ViewerActivity : Activity() {
     private fun stopSlideshow() {
         slideshow = false
         handler.removeCallbacks(nextSlide)
+        updateSlideshowButton()
     }
 
     /** 次の写真へ（最後まで行ったら最初に戻る） */
@@ -406,6 +422,79 @@ class ViewerActivity : Activity() {
             return
         }
         show(j)
+    }
+
+    // ---- タッチ操作（Fire タブレット） ----
+
+    private fun playHint() = if (isTv) "▶  決定ボタンで再生" else "▶  タップで再生"
+
+    private fun setupTouch() {
+        touchBar = findViewById(R.id.touch_bar)
+        btnSlideshow = findViewById(R.id.btn_slideshow)
+        findViewById<Button>(R.id.btn_prev).setOnClickListener { navigate(-1); showTouchBar() }
+        findViewById<Button>(R.id.btn_next).setOnClickListener { navigate(+1); showTouchBar() }
+        btnSlideshow.setOnClickListener {
+            toggleSlideshow()
+            showTouchBar()
+        }
+        val density = resources.displayMetrics.density
+        gestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent): Boolean = true
+
+            override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
+                if (e1 == null) return false
+                val dx = e2.x - e1.x
+                val dy = e2.y - e1.y
+                if (abs(dx) > abs(dy) * 1.5f && abs(dx) > 60 * density) {
+                    // 左へはらう → 次の写真、右へはらう → 前の写真
+                    navigate(if (dx < 0) +1 else -1)
+                    return true
+                }
+                return false
+            }
+
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                val current = items.getOrNull(index)
+                if (current?.kind == Kind.VIDEO) {
+                    playVideo()
+                } else {
+                    showInfo()
+                    showTouchBar()
+                }
+                return true
+            }
+        })
+    }
+
+    private fun showTouchBar() {
+        if (isTv) return
+        updateSlideshowButton()
+        handler.removeCallbacks(hideTouchBar)
+        touchBar.visibility = View.VISIBLE
+        handler.postDelayed(hideTouchBar, 4000)
+    }
+
+    private fun updateSlideshowButton() {
+        if (!::btnSlideshow.isInitialized) return
+        btnSlideshow.text = if (slideshow) "❚❚ 停止" else "▶ スライドショー"
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        // 動画再生中は、プレーヤー自身の操作パネルに任せる
+        if (player == null && ::gestures.isInitialized) {
+            // 画面上のボタンを押したときは、スワイプ・タップの判定をしない
+            val onBar = touchBar.visibility == View.VISIBLE && isInside(touchBar, ev)
+            if (!onBar) gestures.onTouchEvent(ev)
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun isInside(v: View, ev: MotionEvent): Boolean {
+        val loc = IntArray(2)
+        v.getLocationOnScreen(loc)
+        val x = ev.rawX
+        val y = ev.rawY
+        return x >= loc[0] && x <= loc[0] + v.width && y >= loc[1] && y <= loc[1] + v.height
     }
 
     // ---- リモコン操作 ----
@@ -485,7 +574,7 @@ class ViewerActivity : Activity() {
         }
         if (player != null) {
             stopVideo()
-            showCenter("▶  決定ボタンで再生", 0)
+            showCenter(playHint(), 0)
             return
         }
         Session.lastViewedKey = items.getOrNull(index)?.key

@@ -1,5 +1,7 @@
 package com.ssrad814.nasphoto
 
+import android.app.Activity
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.ImageFormat
 import android.media.ImageReader
@@ -7,7 +9,12 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Log
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.widget.TextView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -225,6 +232,124 @@ class MediaOnDeviceTest {
     @Test
     fun playback_mjpegAvi_recordOnly() {
         play("old.avi")
+    }
+
+    // ---- 画面操作（エミュレーターはタッチ端末なのでタブレットと同じ動き） ----
+
+    private fun startViewer(names: List<String>, start: Int): ViewerActivity {
+        Session.items = names.map { entries[it]!! }
+        val intent = Intent(ctx, ViewerActivity::class.java)
+            .putExtra(ViewerActivity.EXTRA_INDEX, start)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val act = inst.startActivitySync(intent) as ViewerActivity
+        inst.waitForIdleSync()
+        return act
+    }
+
+    private fun titleOf(act: Activity): String {
+        var t = ""
+        inst.runOnMainSync { t = act.findViewById<TextView>(R.id.info_title).text.toString() }
+        return t
+    }
+
+    private fun visibilityOf(act: Activity, id: Int): Int {
+        var v = View.GONE
+        inst.runOnMainSync { v = act.findViewById<View>(id).visibility }
+        return v
+    }
+
+    private fun swipe(act: Activity, leftward: Boolean) {
+        val dm = act.resources.displayMetrics
+        val y = dm.heightPixels / 2f
+        val (x1, x2) = if (leftward) dm.widthPixels * 0.8f to dm.widthPixels * 0.2f else dm.widthPixels * 0.2f to dm.widthPixels * 0.8f
+        val t0 = SystemClock.uptimeMillis()
+        inst.sendPointerSync(MotionEvent.obtain(t0, t0, MotionEvent.ACTION_DOWN, x1, y, 0))
+        for (i in 1..5) {
+            val x = x1 + (x2 - x1) * i / 5
+            inst.sendPointerSync(MotionEvent.obtain(t0, t0 + i * 16L, MotionEvent.ACTION_MOVE, x, y, 0))
+        }
+        inst.sendPointerSync(MotionEvent.obtain(t0, t0 + 100, MotionEvent.ACTION_UP, x2, y, 0))
+        inst.waitForIdleSync()
+    }
+
+    private fun tapCenter(act: Activity) {
+        val dm = act.resources.displayMetrics
+        val x = dm.widthPixels / 2f
+        val y = dm.heightPixels / 2f
+        val t0 = SystemClock.uptimeMillis()
+        inst.sendPointerSync(MotionEvent.obtain(t0, t0, MotionEvent.ACTION_DOWN, x, y, 0))
+        inst.sendPointerSync(MotionEvent.obtain(t0, t0 + 50, MotionEvent.ACTION_UP, x, y, 0))
+        Thread.sleep(700) // ダブルタップでないと確定するまで待つ
+        inst.waitForIdleSync()
+    }
+
+    @Test
+    fun touch_swipeTapAndBack() {
+        val act = startViewer(listOf("landscape_exif.jpg", "nothumb.jpg", "clip.mp4"), 0)
+        try {
+            assertEquals("landscape_exif.jpg", titleOf(act))
+            swipe(act, leftward = true)
+            assertEquals("左スワイプで次へ", "nothumb.jpg", titleOf(act))
+            swipe(act, leftward = false)
+            assertEquals("右スワイプで前へ", "landscape_exif.jpg", titleOf(act))
+            // 写真をタップ → 画面ボタンが出る
+            tapCenter(act)
+            assertEquals("写真タップで画面ボタン", View.VISIBLE, visibilityOf(act, R.id.touch_bar))
+            swipe(act, leftward = true)
+            swipe(act, leftward = true)
+            assertEquals("clip.mp4", titleOf(act))
+            // 動画をタップ → 再生
+            tapCenter(act)
+            assertEquals("動画タップで再生", View.VISIBLE, visibilityOf(act, R.id.player))
+            Thread.sleep(1500)
+            // 戻る → 再生をやめてポスター表示に戻る（ビューアは閉じない）
+            inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            inst.waitForIdleSync()
+            assertEquals("戻るで再生停止", View.GONE, visibilityOf(act, R.id.player))
+            assertTrue("ビューアは開いたまま", !act.isFinishing)
+        } finally {
+            inst.runOnMainSync { act.finish() }
+        }
+    }
+
+    @Test
+    fun remote_keysStillWork() {
+        val act = startViewer(listOf("landscape_exif.jpg", "nothumb.jpg", "clip.mp4"), 0)
+        try {
+            inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            inst.waitForIdleSync()
+            assertEquals("→キーで次へ", "nothumb.jpg", titleOf(act))
+            inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            inst.waitForIdleSync()
+            assertEquals("clip.mp4", titleOf(act))
+            inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            inst.waitForIdleSync()
+            assertEquals("決定で動画再生", View.VISIBLE, visibilityOf(act, R.id.player))
+            Thread.sleep(1000)
+            inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            inst.waitForIdleSync()
+            assertEquals(View.GONE, visibilityOf(act, R.id.player))
+            inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+            inst.waitForIdleSync()
+            assertEquals("←キーで前へ", "nothumb.jpg", titleOf(act))
+            // 写真で ▶❚❚ → スライドショー → 次へ自動で進む
+            inst.runOnMainSync {
+                Prefs.setSlideshowSec(ctx, 3)
+                Prefs.setSlideshowVideos(ctx, false)
+            }
+            inst.sendKeyDownUpSync(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+            Thread.sleep(4500) // 3 秒で 1 回進む（次に進むのは 6 秒以降）
+            inst.waitForIdleSync()
+            assertEquals("スライドショーで最初の写真に戻る（動画は飛ばす）", "landscape_exif.jpg", titleOf(act))
+            inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK) // スライドショー停止
+            inst.waitForIdleSync()
+            assertTrue(!act.isFinishing)
+        } finally {
+            inst.runOnMainSync {
+                Prefs.setSlideshowSec(ctx, 5)
+                act.finish()
+            }
+        }
     }
 
     companion object {

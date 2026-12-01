@@ -9,10 +9,10 @@
     android:orientation="vertical"
     android:padding="5dp">
 
-    <FrameLayout
+    <com.ssrad814.nasphoto.AspectFrameLayout
         android:id="@+id/thumb_box"
         android:layout_width="match_parent"
-        android:layout_height="100dp"
+        android:layout_height="wrap_content"
         android:background="@drawable/thumb_bg">
 
         <ImageView
@@ -52,7 +52,7 @@
             android:textColor="@color/text"
             android:textSize="11sp"
             android:visibility="gone" />
-    </FrameLayout>
+    </com.ssrad814.nasphoto.AspectFrameLayout>
 
     <TextView
         android:id="@+id/name"

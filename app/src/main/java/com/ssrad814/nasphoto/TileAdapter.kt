@@ -11,7 +11,6 @@ import java.util.Locale
 
 /** 一覧の 1 マス（フォルダ / 写真 / 動画） */
 class TileAdapter(
-    private val spanCount: Int,
     private val onClick: (Int) -> Unit,
     private val onFocus: (Int) -> Unit,
 ) : RecyclerView.Adapter<TileAdapter.VH>() {
@@ -27,7 +26,6 @@ class TileAdapter(
     override fun getItemCount(): Int = items.size
 
     inner class VH(v: View) : RecyclerView.ViewHolder(v), Thumbs.Target {
-        val thumbBox: View = v.findViewById(R.id.thumb_box)
         val thumb: ImageView = v.findViewById(R.id.thumb)
         val icon: ImageView = v.findViewById(R.id.icon)
         val badge: ImageView = v.findViewById(R.id.badge)
@@ -53,12 +51,8 @@ class TileAdapter(
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
         val v = LayoutInflater.from(parent.context).inflate(R.layout.item_tile, parent, false)
         val vh = VH(v)
-        // マスの幅に合わせて 16:9 の高さにする
+        // サムネイル枠の高さは AspectFrameLayout が幅に合わせて 16:9 にする
         val density = parent.resources.displayMetrics.density
-        val usable = parent.width - parent.paddingLeft - parent.paddingRight
-        val cellW = if (usable > 0) usable / spanCount else (180 * density).toInt()
-        val inner = cellW - (22 * density).toInt() // 余白 + 枠の分
-        vh.thumbBox.layoutParams = vh.thumbBox.layoutParams.apply { height = inner * 9 / 16 }
 
         v.setOnClickListener {
             val pos = vh.bindingAdapterPosition

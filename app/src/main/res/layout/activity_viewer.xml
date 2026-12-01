@@ -56,6 +56,42 @@
         android:textSize="14sp"
         android:visibility="gone" />
 
+    <!-- タブレット用のボタン（テレビでは表示しない） -->
+    <LinearLayout
+        android:id="@+id/touch_bar"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="24dp"
+        android:background="@drawable/msg_bg"
+        android:gravity="center"
+        android:orientation="horizontal"
+        android:padding="8dp"
+        android:visibility="gone">
+
+        <Button
+            android:id="@+id/btn_prev"
+            style="@style/TvButton"
+            android:layout_marginTop="0dp"
+            android:focusable="false"
+            android:text="◀ 前" />
+
+        <Button
+            android:id="@+id/btn_slideshow"
+            style="@style/TvButton"
+            android:layout_marginTop="0dp"
+            android:focusable="false"
+            android:text="▶ スライドショー" />
+
+        <Button
+            android:id="@+id/btn_next"
+            style="@style/TvButton"
+            android:layout_marginTop="0dp"
+            android:layout_marginEnd="0dp"
+            android:focusable="false"
+            android:text="次 ▶" />
+    </LinearLayout>
+
     <LinearLayout
         android:id="@+id/info"
         android:layout_width="match_parent"
