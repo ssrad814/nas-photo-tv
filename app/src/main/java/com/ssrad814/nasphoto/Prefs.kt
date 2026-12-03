@@ -9,8 +9,16 @@ data class NasConfig(
     val folder: String,
     val user: String,
     val password: String,
+    /**
+     * 家の外から使うときのアドレス（Tailscale の 100.x.x.x など）。
+     * 空欄なら、これまでどおり host だけを使う（Fire TV など家の中だけで使う機器はこのまま）。
+     */
+    val remoteHost: String = "",
 ) {
     val isValid: Boolean get() = host.isNotBlank() && share.isNotBlank()
+
+    /** 外出先用アドレスが設定されていて、家のアドレスと違うか */
+    val hasRemote: Boolean get() = remoteHost.isNotBlank() && !remoteHost.trim().equals(host.trim(), ignoreCase = true)
 
     /** 画面に出す表示用のパス（パスワードは含めない） */
     fun displayRoot(): String {
@@ -41,6 +49,8 @@ object Prefs {
             folder = p.getString("folder", "") ?: "",
             user = p.getString("user", "") ?: "",
             password = p.getString("password", "") ?: "",
+            // 前の版で保存した設定には無い項目。無ければ空欄（＝これまでと同じ動き）
+            remoteHost = p.getString("remote_host", "") ?: "",
         )
     }
 
@@ -52,6 +62,7 @@ object Prefs {
             .putString("folder", cfg.folderSegments().joinToString("/"))
             .putString("user", cfg.user.trim())
             .putString("password", cfg.password)
+            .putString("remote_host", cfg.remoteHost.trim())
             .putLong("revision", p.getLong("revision", 0) + 1)
             .apply()
     }
@@ -67,4 +78,8 @@ object Prefs {
 
     fun slideshowVideos(c: Context): Boolean = sp(c).getBoolean("slideshow_videos", false)
     fun setSlideshowVideos(c: Context, v: Boolean) = sp(c).edit().putBoolean("slideshow_videos", v).apply()
+
+    /** 接続設定を開くときの暗証番号（空なら暗証番号なし＝これまでと同じ） */
+    fun settingsPin(c: Context): String = sp(c).getString("settings_pin", "") ?: ""
+    fun setSettingsPin(c: Context, v: String) = sp(c).edit().putString("settings_pin", v.trim()).apply()
 }

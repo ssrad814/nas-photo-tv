@@ -19,6 +19,8 @@ class SettingsActivity : Activity() {
     private lateinit var folder: EditText
     private lateinit var user: EditText
     private lateinit var password: EditText
+    private lateinit var remoteHost: EditText
+    private lateinit var pin: EditText
     private lateinit var status: TextView
     private lateinit var buttons: List<Button>
 
@@ -33,6 +35,8 @@ class SettingsActivity : Activity() {
         folder = findViewById(R.id.folder)
         user = findViewById(R.id.user)
         password = findViewById(R.id.password)
+        remoteHost = findViewById(R.id.remote_host)
+        pin = findViewById(R.id.settings_pin)
         status = findViewById(R.id.status)
 
         val save: Button = findViewById(R.id.save)
@@ -47,6 +51,8 @@ class SettingsActivity : Activity() {
         folder.setText(c.folder)
         user.setText(c.user)
         password.setText(c.password)
+        remoteHost.setText(c.remoteHost)
+        pin.setText(Prefs.settingsPin(this))
 
         status.text = "NAS のアドレスと共有フォルダ名を入れて「接続テスト」を押してください。\n" +
             "わからないときは「① NAS を探す」→「② 共有フォルダの一覧」の順に押すと探せます。"
@@ -101,6 +107,7 @@ class SettingsActivity : Activity() {
         folder = folder.text.toString(),
         user = user.text.toString().trim(),
         password = password.text.toString(),
+        remoteHost = remoteHost.text.toString().trim(),
     )
 
     private fun setBusy(b: Boolean, message: String? = null) {
@@ -115,6 +122,7 @@ class SettingsActivity : Activity() {
             status.text = "NAS のアドレスと共有フォルダ名は必ず入れてください。"
             return
         }
+        Prefs.setSettingsPin(this, pin.text.toString())
         Prefs.save(this, c)
         finish()
     }
@@ -129,11 +137,17 @@ class SettingsActivity : Activity() {
         setBusy(true, "接続しています…")
         io.execute {
             val msg = try {
-                val (_, list) = Nas.openRoot(c, Prefs.SORT_NAME_ASC, useShared = false)
+                val o = Nas.open(c, Prefs.SORT_NAME_ASC, useShared = false, vpnActive = Device.vpnActive(this))
+                val list = o.list
                 val folders = list.count { it.kind == Kind.FOLDER }
                 val photos = list.count { it.kind == Kind.IMAGE }
                 val videos = list.count { it.kind == Kind.VIDEO }
-                "✓ 接続できました！\n\n${c.displayRoot()} の中：\n" +
+                val route = when {
+                    !c.hasRemote -> ""
+                    o.viaRemote -> "（外出先用アドレス ${o.host} でつながりました）\n"
+                    else -> "（家のアドレス ${o.host} でつながりました）\n"
+                }
+                "✓ 接続できました！\n$route\n${c.displayRoot()} の中：\n" +
                     "フォルダ $folders 個 / 写真 $photos 枚 / 動画 $videos 本\n\n" +
                     "「保存して開く」を押してください。"
             } catch (e: Exception) {

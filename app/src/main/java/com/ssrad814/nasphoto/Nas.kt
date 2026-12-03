@@ -5,7 +5,9 @@ import jcifs.config.PropertyConfiguration
 import jcifs.context.BaseContext
 import jcifs.smb.NtlmPasswordAuthenticator
 import jcifs.smb.SmbAuthException
+import jcifs.smb.SmbException
 import jcifs.smb.SmbFile
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.net.Inet4Address
 import java.net.InetSocketAddress
@@ -33,8 +35,14 @@ class Entry(
 
     val ext: String = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
 
+    /**
+     * サムネイル保存用のキーに使うパス。外出先用アドレスで開いたときも家のアドレスに読み替えるので、
+     * 家と外で同じ写真のサムネイルを二重に作らない。外出先用アドレスが無い機器では file.path そのもの（これまでと同じキー）。
+     */
+    private val keyPath: String = HostAlias.canonical(file.path)
+
     /** サムネイル保存用のキー。ファイルが更新されたら別キーになる */
-    val key: String by lazy { sha1("${file.path}|$size|$modified") }
+    val key: String by lazy { sha1("$keyPath|$size|$modified") }
 
     val isJpeg: Boolean get() = ext in MediaTypes.JPEG
     val isHeif: Boolean get() = ext == "heic" || ext == "heif"
@@ -60,6 +68,38 @@ object MediaTypes {
         return n.startsWith(".") || n.startsWith("@") || n.startsWith("~$") || n in SKIP
     }
 }
+
+/**
+ * 外出先用アドレス（例：smb://100.x.x.x/）で開いたファイルのパスを、家のアドレス（例：smb://192.168.11.20/）に読み替える。
+ * サムネイルのキーを家と外でそろえるためだけに使う（接続先そのものは変えない）。
+ */
+object HostAlias {
+    /** first = 実際につないだ先の "smb://ホスト/"、second = 読み替え先の "smb://家のホスト/" */
+    @Volatile
+    private var alias: Pair<String, String>? = null
+
+    fun set(actualHost: String, homeHost: String) {
+        val a = actualHost.trim()
+        val h = homeHost.trim()
+        alias = if (a.isEmpty() || h.isEmpty() || a.equals(h, ignoreCase = true)) null else "smb://$a/" to "smb://$h/"
+    }
+
+    fun clear() {
+        alias = null
+    }
+
+    fun canonical(path: String): String {
+        val a = alias ?: return path
+        return if (path.regionMatches(0, a.first, 0, a.first.length, ignoreCase = true)) {
+            a.second + path.substring(a.first.length)
+        } else {
+            path
+        }
+    }
+}
+
+/** 開いたフォルダと、その中身と、実際につないだアドレス */
+class Opened(val dir: SmbFile, val list: List<Entry>, val host: String, val viaRemote: Boolean)
 
 fun sha1(s: String): String {
     val d = MessageDigest.getInstance("SHA-1").digest(s.toByteArray(Charsets.UTF_8))
@@ -167,21 +207,121 @@ object Nas {
         return f
     }
 
+    /** 最後に一覧用（useShared=true）でつないだ先が外出先用アドレスか（画面に「外出先から接続中」と出すため） */
+    @Volatile
+    var usingRemote: Boolean = false
+        private set
+
     /**
      * 最初のフォルダを開く。ユーザー名なしでゲスト接続が断られたら、匿名接続で 1 回だけ再挑戦する。
      * useShared=false のときは使い捨ての接続（設定画面のテスト用）。
      */
     fun openRoot(cfg: NasConfig, sortMode: Int, useShared: Boolean): Pair<SmbFile, List<Entry>> {
+        val o = open(cfg, sortMode, useShared)
+        return o.dir to o.list
+    }
+
+    /**
+     * 最初のフォルダ（path を渡したときは、そこから path をたどったフォルダ）を開く。
+     * 外出先用アドレスが無いときは、これまでどおり家のアドレスだけを使う。
+     * あるときは、つながる方を選んでつなぎ、だめならもう一方も試す。
+     * vpnActive：Tailscale などの VPN がオンか（オフなら外出先用アドレスの下調べを省いて待ち時間をなくす）
+     */
+    fun open(
+        cfg: NasConfig,
+        sortMode: Int,
+        useShared: Boolean,
+        path: List<String> = emptyList(),
+        vpnActive: Boolean = true,
+    ): Opened {
+        if (useShared) HostAlias.set(if (cfg.hasRemote) cfg.remoteHost else "", cfg.host)
+        val hosts = candidateHosts(cfg, vpnActive)
+        var last: Exception? = null
+        for ((i, h) in hosts.withIndex()) {
+            val viaRemote = cfg.hasRemote && h == cfg.remoteHost.trim()
+            try {
+                val (dir, list) = openAt(cfg.copy(host = h), sortMode, useShared, path)
+                if (useShared) usingRemote = viaRemote
+                return Opened(dir, list, h, viaRemote)
+            } catch (e: Exception) {
+                last = e
+                // パスワード違い・共有フォルダ名違いなどは、別のアドレスで試しても同じなのでここでやめる
+                if (i == hosts.lastIndex || isDefinitiveError(e)) throw e
+            }
+        }
+        throw last ?: IOException("NAS のアドレスが設定されていません")
+    }
+
+    private fun openAt(cfg: NasConfig, sortMode: Int, useShared: Boolean, path: List<String>): Pair<SmbFile, List<Entry>> {
         val ctx1 = if (useShared) shared(cfg) else buildContext(cfg)
-        val r1 = root(cfg, ctx1)
         try {
+            val r1 = descend(root(cfg, ctx1), path)
             return r1 to list(r1, sortMode)
         } catch (e: SmbAuthException) {
             if (cfg.user.isNotBlank()) throw e
             val ctx2 = if (useShared) shared(cfg, anonymous = true) else buildContext(cfg, anonymous = true)
-            val r2 = root(cfg, ctx2)
+            val r2 = descend(root(cfg, ctx2), path)
             return r2 to list(r2, sortMode)
         }
+    }
+
+    /** つなぎ直したとき、同じフォルダまで名前でたどる（NAS が返した名前のまま使うので、記号入りのフォルダ名でも崩れない） */
+    private fun descend(start: SmbFile, path: List<String>): SmbFile {
+        var dir = start
+        for (seg in path) {
+            val child = dir.listFiles().firstOrNull { f ->
+                val n = f.name ?: ""
+                n.endsWith("/") && n.trimEnd('/') == seg
+            } ?: throw FileNotFoundException("フォルダ「$seg」が見つかりません")
+            dir = child
+        }
+        return dir
+    }
+
+    /**
+     * つなぐ順番を決める。
+     * 外出先用アドレス（Tailscale）に届くなら、そちらを先に使う。外の Wi-Fi が家と同じ番号（192.168.11.x など）を
+     * 使っていると、家のアドレスで別の機器につながってしまうことがあるため。
+     */
+    fun candidateHosts(cfg: NasConfig, vpnActive: Boolean): List<String> {
+        val home = cfg.host.trim()
+        if (!cfg.hasRemote) return listOf(home)
+        val remote = cfg.remoteHost.trim()
+        val remoteReachable = vpnActive && canReach(remote, 3000)
+        return orderHosts(home, remote, remoteReachable)
+    }
+
+    fun orderHosts(home: String, remote: String, remoteReachable: Boolean): List<String> =
+        if (remoteReachable) listOf(remote, home) else listOf(home, remote)
+
+    /** ファイル共有（445 番）に届くか */
+    fun canReach(host: String, timeoutMs: Int): Boolean = try {
+        Socket().use { s -> s.connect(InetSocketAddress(host, 445), timeoutMs) }
+        true
+    } catch (ignored: Exception) {
+        false
+    }
+
+    private val DEFINITIVE_STATUS = setOf(
+        0xC00000CC.toInt(), // 共有フォルダが無い
+        0xC0000034.toInt(), // フォルダが無い
+        0xC000003A.toInt(), // フォルダが無い
+        0xC0000022.toInt(), // 権限が無い
+        0xC000006D.toInt(), // ログイン失敗
+    )
+
+    /** アドレスを変えても結果が変わらないエラー（パスワード違い・名前違い・権限なし）か */
+    fun isDefinitiveError(e: Throwable): Boolean {
+        var t: Throwable? = e
+        var depth = 0
+        while (t != null && depth < 8) {
+            if (t is SmbAuthException) return true
+            if (t is FileNotFoundException) return true
+            if (t is SmbException && t.ntStatus in DEFINITIVE_STATUS) return true
+            t = t.cause
+            depth++
+        }
+        return false
     }
 
     /** フォルダの中身を取得（写真・動画・フォルダだけ） */

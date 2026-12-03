@@ -2,6 +2,7 @@ package com.ssrad814.nasphoto
 
 import jcifs.smb.SmbAuthException
 import jcifs.smb.SmbException
+import java.io.FileNotFoundException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
@@ -27,7 +28,14 @@ fun friendlyError(e: Throwable, cfg: NasConfig?): String {
             is UnknownHostException ->
                 return "NAS（${cfg?.host ?: ""}）が見つかりません。\nアドレス（IP アドレスなど）を確認してください。"
             is SocketTimeoutException, is ConnectException, is NoRouteToHostException ->
-                return "NAS に接続できません。\nNAS の電源が入っているか、Fire TV と同じネットワークにあるか確認してください。"
+                return if (cfg?.hasRemote == true) {
+                    "NAS に接続できません。\n家の外では、Tailscale アプリをオンにしてから「再試行」を押してください。\n" +
+                        "家の中では、NAS の電源と Wi-Fi を確認してください。"
+                } else {
+                    "NAS に接続できません。\nNAS の電源が入っているか、Fire TV と同じネットワークにあるか確認してください。"
+                }
+            is FileNotFoundException ->
+                return "フォルダが見つかりません。\n（NAS 側でフォルダの名前が変わったか、消された可能性があります）"
             is SmbException -> {
                 when (t.ntStatus) {
                     0xC00000CC.toInt() ->

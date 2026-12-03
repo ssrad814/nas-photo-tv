@@ -44,6 +44,17 @@
 
             <TextView
                 style="@style/SettingLabel"
+                android:text="外出先から使うときのアドレス（Tailscale の 100.x.x.x など／家の中だけで使うなら空欄）" />
+
+            <EditText
+                android:id="@+id/remote_host"
+                style="@style/SettingField"
+                android:background="@drawable/field_bg"
+                android:inputType="textUri"
+                android:padding="10dp" />
+
+            <TextView
+                style="@style/SettingLabel"
                 android:text="共有フォルダ名（例：share、disk1、photo）" />
 
             <EditText
@@ -83,8 +94,20 @@
                 android:id="@+id/password"
                 style="@style/SettingField"
                 android:background="@drawable/field_bg"
-                android:imeOptions="actionDone"
                 android:inputType="textPassword"
+                android:padding="10dp" />
+
+            <TextView
+                style="@style/SettingLabel"
+                android:text="この設定画面の暗証番号（数字／空欄なら暗証番号なし）" />
+
+            <EditText
+                android:id="@+id/settings_pin"
+                style="@style/SettingField"
+                android:background="@drawable/field_bg"
+                android:imeOptions="actionDone"
+                android:inputType="numberPassword"
+                android:maxLength="8"
                 android:padding="10dp" />
 
             <LinearLayout
@@ -150,7 +173,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
                 android:lineSpacingExtra="3dp"
-                android:text="・このアプリは NAS を「見るだけ」で、写真や動画を書き換えたり消したりしません。\n・文字入力は、スマホの「Amazon Fire TV」アプリのキーボードを使うと楽です。"
+                android:text="・このアプリは NAS を「見るだけ」で、写真や動画を書き換えたり消したりしません。\n・外出先用アドレスを入れると、Tailscale がオンならそちら経由、つながらなければ家のアドレスで、自動的につなぎます。\n・暗証番号を忘れたときは、端末の設定 → アプリ → おうちアルバム → 「データを消去」で設定を初めからやり直せます。\n・文字入力は、スマホの「Amazon Fire TV」アプリのキーボードを使うと楽です。"
                 android:textColor="@color/subtext"
                 android:textSize="13sp" />
         </LinearLayout>

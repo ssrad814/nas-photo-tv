@@ -4,6 +4,8 @@ import android.app.UiModeManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.util.AttributeSet
 import android.widget.FrameLayout
 
@@ -21,6 +23,18 @@ object Device {
             pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
         tv = result
         return result
+    }
+
+    /**
+     * VPN（Tailscale など）がオンか。オフのときは外出先用アドレスに届かないので、下調べを省いて家のアドレスからつなぐ。
+     * 調べられないときは true（下調べを 3 秒ほどするだけで、動きは変わらない）。
+     */
+    fun vpnActive(c: Context): Boolean = try {
+        val cm = c.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        @Suppress("DEPRECATION")
+        cm.allNetworks.any { n -> cm.getNetworkCapabilities(n)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true }
+    } catch (ignored: Exception) {
+        true
     }
 }
 

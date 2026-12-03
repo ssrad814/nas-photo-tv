@@ -3,6 +3,7 @@ package com.ssrad814.nasphoto
 import jcifs.smb.SmbException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -163,6 +164,80 @@ class NasSmbTest {
             val msg = friendlyError(e, cfg())
             println("アドレス違い: $msg / $e")
             assertTrue(msg, msg.contains("接続できません") || msg.contains("見つかりません"))
+        }
+    }
+
+    // ---- 外出先用アドレス（Tailscale）----
+
+    @Test
+    fun remote_usedWhenReachable_evenIfHomeIsDown() {
+        // 家のアドレスは届かない番号（外出先を想定）、外出先用アドレスは本物のサーバー
+        val c = NasConfig("192.0.2.1", "pub", "", "", "", remoteHost = host!!)
+        val o = Nas.open(c, Prefs.SORT_NAME_ASC, useShared = false, vpnActive = true)
+        assertTrue(o.viaRemote)
+        assertEquals(host, o.host)
+        assertTrue(o.list.any { it.name == "big.mp4" })
+    }
+
+    @Test
+    fun remote_triedAfterHome_whenVpnLooksOff() {
+        // VPN の判定が外れても、家のアドレスがだめなら外出先用アドレスで続けられる
+        val c = NasConfig("192.0.2.1", "pub", "", "", "", remoteHost = host!!)
+        val o = Nas.open(c, Prefs.SORT_NAME_ASC, useShared = false, vpnActive = false)
+        assertTrue(o.viaRemote)
+        assertTrue(o.list.any { it.name == "big.mp4" })
+    }
+
+    @Test
+    fun home_usedWhenRemoteUnreachable() {
+        // 中継用パソコンの電源が切れている時間帯など
+        val c = NasConfig(host!!, "pub", "", "", "", remoteHost = "192.0.2.1")
+        val o = Nas.open(c, Prefs.SORT_NAME_ASC, useShared = false, vpnActive = true)
+        assertFalse(o.viaRemote)
+        assertEquals(host, o.host)
+    }
+
+    @Test
+    fun wrongPassword_isNotRetriedOnOtherAddress() {
+        val c = NasConfig(host!!, "priv", "", "testuser", "wrong", remoteHost = "192.0.2.1")
+        val start = System.nanoTime()
+        try {
+            Nas.open(c, Prefs.SORT_NAME_ASC, useShared = false, vpnActive = false)
+            throw AssertionError("ログインできてしまった")
+        } catch (e: SmbException) {
+            assertTrue(Nas.isDefinitiveError(e))
+        }
+        // 届かない外出先用アドレスで 8 秒待たずに、すぐ「パスワード違い」と出る
+        assertTrue("時間がかかりすぎ", (System.nanoTime() - start) / 1_000_000 < 6000)
+    }
+
+    @Test
+    fun reopenByPath_findsSameFolder() {
+        val o = Nas.open(cfg(), Prefs.SORT_NAME_ASC, useShared = false, path = listOf("写真 2024"))
+        assertEquals(listOf("inner.jpg"), o.list.map { it.name })
+        try {
+            Nas.open(cfg(), Prefs.SORT_NAME_ASC, useShared = false, path = listOf("ないフォルダ"))
+            throw AssertionError("無いフォルダが開けてしまった")
+        } catch (e: java.io.FileNotFoundException) {
+            assertTrue(friendlyError(e, cfg()).contains("フォルダが見つかりません"))
+        }
+    }
+
+    @Test
+    fun thumbnailKeys_sameAtHomeAndOutside() {
+        try {
+            // 同じサーバーを「家のアドレス＝localhost」「外出先用＝127.0.0.1」として扱う
+            val c = NasConfig("localhost", "pub", "", "", "", remoteHost = "127.0.0.1")
+            val outside = Nas.open(c, Prefs.SORT_NAME_ASC, useShared = true, vpnActive = true)
+            assertTrue(outside.viaRemote)
+            assertTrue(Nas.usingRemote)
+            val home = Nas.open(c, Prefs.SORT_NAME_ASC, useShared = true, vpnActive = false)
+            assertFalse(home.viaRemote)
+            assertEquals(outside.list.map { it.name }, home.list.map { it.name })
+            assertEquals(outside.list.map { it.key }, home.list.map { it.key })
+        } finally {
+            Nas.reset()
+            HostAlias.clear()
         }
     }
 

@@ -5,11 +5,15 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
+import android.text.InputType
 import android.view.KeyEvent
 import android.view.View
 import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.Toast
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import jcifs.smb.SmbFile
@@ -151,7 +155,36 @@ class MainActivity : Activity() {
     }
 
     private fun openSettings() {
-        startActivity(Intent(this, SettingsActivity::class.java))
+        val pin = Prefs.settingsPin(this)
+        if (pin.isEmpty()) {
+            startActivity(Intent(this, SettingsActivity::class.java))
+            return
+        }
+        // 暗証番号が決めてあるときだけ確認する（決めていない機器はこれまでどおりすぐ開く）
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            hint = "暗証番号"
+            textSize = 20f
+        }
+        val box = FrameLayout(this).apply {
+            val pad = (24 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad / 2, pad, 0)
+            addView(input)
+        }
+        dialogBuilder()
+            .setTitle("接続設定")
+            .setMessage("暗証番号を入れてください")
+            .setView(box)
+            .setPositiveButton("開く") { _, _ ->
+                if (input.text.toString().trim() == pin) {
+                    startActivity(Intent(this, SettingsActivity::class.java))
+                } else {
+                    Toast.makeText(this, "暗証番号が違います", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("やめる", null)
+            .show()
+        input.requestFocus()
     }
 
     // ---- 読み込み ----
@@ -165,12 +198,12 @@ class MainActivity : Activity() {
         val sort = Prefs.sortMode(this)
         io.execute {
             try {
-                val (root, list) = Nas.openRoot(c, sort, useShared = true)
+                val o = Nas.open(c, sort, useShared = true, vpnActive = Device.vpnActive(this))
                 runOnUiThread {
                     if (t == token) {
-                        current = root
+                        current = o.dir
                         currentPath = emptyList()
-                        show(list, 0)
+                        show(o.list, 0)
                     }
                 }
             } catch (e: Exception) {
@@ -201,9 +234,43 @@ class MainActivity : Activity() {
                     }
                 }
             } catch (e: Exception) {
+                // 外出先用アドレスがあるとき：家⇔外でネットワークが変わった可能性があるので、つながる方でつなぎ直す
+                val reconnect = c != null && c.hasRemote && !Nas.isDefinitiveError(e)
                 runOnUiThread {
                     if (t == token) {
-                        retryAction = { loadDir(dir, path, focus) }
+                        if (reconnect) {
+                            reopenAt(path, focus)
+                        } else {
+                            retryAction = { loadDir(dir, path, focus) }
+                            showMessage(friendlyError(e, c), canRetry = true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** つながる方のアドレスで、同じフォルダを開き直す（外出先用アドレスを設定したときだけ使う） */
+    private fun reopenAt(path: List<String>, focus: Int) {
+        val c = cfg ?: return
+        showLoading()
+        Thumbs.cancelPending()
+        val t = ++token
+        val sort = Prefs.sortMode(this)
+        io.execute {
+            try {
+                val o = Nas.open(c, sort, useShared = true, path = path, vpnActive = Device.vpnActive(this))
+                runOnUiThread {
+                    if (t == token) {
+                        current = o.dir
+                        currentPath = path
+                        show(o.list, focus)
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (t == token) {
+                        retryAction = { reopenAt(path, focus) }
                         showMessage(friendlyError(e, c), canRetry = true)
                     }
                 }
@@ -222,7 +289,8 @@ class MainActivity : Activity() {
         adapter.submit(list)
         val c = cfg
         val root = c?.displayRoot() ?: ""
-        pathView.text = if (currentPath.isEmpty()) root else "$root / ${currentPath.joinToString(" / ")}"
+        val via = if (c?.hasRemote == true && Nas.usingRemote) "  （外出先から接続中）" else ""
+        pathView.text = (if (currentPath.isEmpty()) root else "$root / ${currentPath.joinToString(" / ")}") + via
         val photos = list.count { it.kind == Kind.IMAGE }
         val videos = list.count { it.kind == Kind.VIDEO }
         val folders = list.count { it.kind == Kind.FOLDER }
