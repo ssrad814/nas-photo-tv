@@ -70,6 +70,19 @@ jobs:
           SMB_TEST_DIR: /srv/pub
         run: ./gradlew testStandardDebugUnitTest --stacktrace
 
+      # 往復に時間がかかる回線（Tailscale 経由・別の家など）を再現して、中継の読み込みの速さを測る
+      - name: Relay speed on a slow link (simulated)
+        if: matrix.minp == 'SMB2'
+        env:
+          SMB_TEST_HOST: 127.0.0.1
+          SMB_TEST_DIR: /srv/pub
+          SMB_SLOW_LINK: "1"
+        run: |
+          sudo tc qdisc add dev lo root netem delay 15ms
+          ./gradlew testStandardDebugUnitTest --tests '*NasSmbTest.relay_parallelIsFasterOnSlowLink' --rerun || FAIL=1
+          sudo tc qdisc del dev lo root || true
+          test -z "$FAIL"
+
       # 古い Fire TV（Android 5.1）用の版で、新しい Android にしかない機能を使っていないか確かめる
       - name: Check old Fire TV compatibility (NewApi)
         if: matrix.minp == 'SMB2'

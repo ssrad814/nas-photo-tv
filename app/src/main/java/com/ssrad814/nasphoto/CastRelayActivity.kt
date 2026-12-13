@@ -19,6 +19,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
@@ -189,7 +190,12 @@ class CastRelayActivity : Activity(), CastReceiver.Listener {
             .setConnectTimeoutMs(8000)
             .setReadTimeoutMs(20000)
         val source = ProgressiveMediaSource.Factory(factory).createMediaSource(MediaItem.fromUri(url))
-        val p = ExoPlayer.Builder(this).build()
+        // 回線が細いときに「止まっては動いて」を細かく繰り返さないよう、再生前・再開前に多めにためる
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(30_000, 120_000, 6_000, 15_000)
+            .setTargetBufferBytes(64 * 1024 * 1024)
+            .build()
+        val p = ExoPlayer.Builder(this).setLoadControl(loadControl).build()
         p.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) {

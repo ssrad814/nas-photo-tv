@@ -241,6 +241,80 @@ class NasSmbTest {
         }
     }
 
+    // ---- 「テレビに映す」の中継（タブレットが NAS から読んでテレビに渡す）----
+
+    @Test
+    fun relay_parallelReader_givesExactBytes() {
+        val (_, list) = Nas.openRoot(cfg(), Prefs.SORT_NAME_ASC, useShared = false)
+        val e = list.first { it.name == "big.mp4" }
+        val local = File(localDir, "big.mp4").readBytes()
+        // 最初から最後まで
+        ParallelSmbInputStream(e.file, 0, e.size).use { assertArrayEquals(local, it.readBytes()) }
+        // 途中から（動画のシーク）・小さな区切りで
+        ParallelSmbInputStream(e.file, 3_000_001, e.size, chunkSize = 100_000, parallel = 3).use {
+            assertArrayEquals(local.copyOfRange(3_000_001, local.size), it.readBytes())
+        }
+        // 途中で閉じても大丈夫
+        ParallelSmbInputStream(e.file, 0, e.size).use { s -> s.read(ByteArray(1000)) }
+    }
+
+    @Test
+    fun relay_overHttp_matchesNas() {
+        val (_, list) = Nas.openRoot(cfg(), Prefs.SORT_NAME_ASC, useShared = true)
+        val e = list.first { it.name == "big.mp4" }
+        val local = File(localDir, "big.mp4").readBytes()
+        try {
+            val port = CastRelayServer.ensureStarted()
+            val url = "http://127.0.0.1:$port" + CastRelayServer.register(e)
+            assertArrayEquals(local, CastRelay.download(url))
+            val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+            c.setRequestProperty("Range", "bytes=5000000-")
+            assertEquals(206, c.responseCode)
+            assertArrayEquals(local.copyOfRange(5_000_000, local.size), c.inputStream.use { it.readBytes() })
+            c.disconnect()
+        } finally {
+            CastRelayServer.stop()
+            Nas.reset()
+        }
+    }
+
+    /**
+     * 往復に時間がかかる回線（Tailscale 経由など）を CI で再現したときだけ動かす。
+     * 1 本ずつ順に読むより、並行して読む方が何倍速いかを測る。
+     */
+    @Test
+    fun relay_parallelIsFasterOnSlowLink() {
+        assumeTrue(System.getenv("SMB_SLOW_LINK") == "1")
+        val (_, list) = Nas.openRoot(cfg(), Prefs.SORT_NAME_ASC, useShared = false)
+        val e = list.first { it.name == "big.mp4" }
+
+        var t0 = System.nanoTime()
+        val raf = jcifs.smb.SmbRandomAccessFile(e.file, "r")
+        val buf = ByteArray(256 * 1024)
+        var total = 0L
+        try {
+            while (true) {
+                val n = raf.read(buf, 0, buf.size)
+                if (n <= 0) break
+                total += n
+            }
+        } finally {
+            raf.close()
+        }
+        val seqMs = (System.nanoTime() - t0) / 1_000_000
+        assertEquals(e.size, total)
+
+        t0 = System.nanoTime()
+        val bytes = ParallelSmbInputStream(e.file, 0, e.size).use { it.readBytes() }
+        val parMs = (System.nanoTime() - t0) / 1_000_000
+        assertEquals(e.size, bytes.size.toLong())
+
+        val mb = e.size / 1024.0 / 1024.0
+        println(String.format("SLOWLINK 順に読む: %d ms (%.1f Mbps)  並行して読む: %d ms (%.1f Mbps)  → %.1f 倍",
+            seqMs, mb * 8 / (seqMs / 1000.0), parMs, mb * 8 / (parMs / 1000.0), seqMs.toDouble() / parMs))
+        assertTrue("並行して読む方が 2 倍以上速いはず（順 $seqMs ms / 並行 $parMs ms）", seqMs >= parMs * 2)
+    }
+
     @Test
     fun sharedContext_reusedAcrossCalls() {
         val c = cfg()

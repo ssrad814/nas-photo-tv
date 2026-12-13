@@ -1,5 +1,6 @@
 package com.ssrad814.nasphoto
 
+import jcifs.smb.SmbFile
 import jcifs.smb.SmbRandomAccessFile
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -13,7 +14,11 @@ import java.net.Socket
 import java.net.URL
 import java.security.SecureRandom
 import java.util.Locale
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 import kotlin.math.min
 
 /*
@@ -277,31 +282,110 @@ object CastRelayServer {
         override val name: String get() = e.name
         override val size: Long by lazy { if (e.size > 0) e.size else e.file.length() }
 
-        override fun open(start: Long): InputStream {
-            val raf = SmbRandomAccessFile(e.file, "r")
-            try {
-                raf.seek(start)
-            } catch (ex: Exception) {
-                try { raf.close() } catch (ignored: Exception) {}
-                throw ex
-            }
-            return object : InputStream() {
-                override fun read(): Int {
-                    val one = ByteArray(1)
-                    val n = read(one, 0, 1)
-                    return if (n <= 0) -1 else one[0].toInt() and 0xff
-                }
+        // Tailscale 経由など往復に時間がかかる回線でも速く読めるよう、先の部分を並行して読む
+        override fun open(start: Long): InputStream = ParallelSmbInputStream(e.file, start, size)
+    }
+}
 
-                override fun read(b: ByteArray, off: Int, len: Int): Int {
-                    if (len == 0) return 0
-                    val n = raf.read(b, off, len)
-                    return if (n <= 0) -1 else n
-                }
+/**
+ * NAS のファイルを、先の部分まで何本か並行して読む（中継用）。
+ *
+ * 1 本で順に読むと「1 回の読み込み（64KB ほど）ごとに 1 往復」待つので、
+ * Tailscale 経由（往復 数十ミリ秒）では速さが頭打ちになる。
+ * 何本か同時に読んでおくと、その待ち時間が重なって、回線の速さを使い切れる。
+ */
+class ParallelSmbInputStream(
+    private val file: SmbFile,
+    start: Long,
+    private val end: Long,
+    private val chunkSize: Int = 512 * 1024,
+    private val parallel: Int = 6,
+) : InputStream() {
+    private val pool = Executors.newFixedThreadPool(parallel)
+    private val opened = ArrayList<SmbRandomAccessFile>()
+    private val local = ThreadLocal<SmbRandomAccessFile>()
+    private val pending = ArrayDeque<Future<ByteArray>>()
+    private var nextFetch = start
+    private var current: ByteArray = ByteArray(0)
+    private var pos = 0
 
-                override fun close() {
-                    try { raf.close() } catch (ignored: Exception) {}
-                }
-            }
+    @Volatile
+    private var closed = false
+
+    init {
+        fillWindow()
+    }
+
+    private fun fillWindow() {
+        while (!closed && pending.size < parallel * 2 && nextFetch < end) {
+            val off = nextFetch
+            val len = min(chunkSize.toLong(), end - off).toInt()
+            nextFetch += len
+            pending.addLast(pool.submit(Callable { fetch(off, len) }))
         }
+    }
+
+    private fun fetch(off: Long, len: Int): ByteArray {
+        if (closed) return ByteArray(0)
+        val raf = local.get() ?: SmbRandomAccessFile(file, "r").also {
+            local.set(it)
+            synchronized(opened) { opened.add(it) }
+        }
+        raf.seek(off)
+        val buf = ByteArray(len)
+        var got = 0
+        while (got < len) {
+            val n = raf.read(buf, got, len - got)
+            if (n <= 0) break
+            got += n
+        }
+        return if (got == len) buf else buf.copyOf(got)
+    }
+
+    override fun read(): Int {
+        val one = ByteArray(1)
+        val n = read(one, 0, 1)
+        return if (n <= 0) -1 else one[0].toInt() and 0xff
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        if (closed) throw IOException("閉じられています")
+        if (len == 0) return 0
+        if (pos >= current.size) {
+            val f = pending.removeFirstOrNull() ?: return -1
+            current = try {
+                f.get()
+            } catch (e: ExecutionException) {
+                throw (e.cause as? IOException) ?: IOException(e.cause ?: e)
+            }
+            pos = 0
+            fillWindow()
+            if (current.isEmpty()) return -1
+        }
+        val n = min(len, current.size - pos)
+        System.arraycopy(current, pos, b, off, n)
+        pos += n
+        return n
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        // 読み込み中のものは割り込まずに終わらせる（NAS との接続を壊さないため）
+        for (f in pending) f.cancel(false)
+        pending.clear()
+        pool.shutdown()
+        Thread({
+            try {
+                pool.awaitTermination(60, TimeUnit.SECONDS)
+            } catch (ignored: InterruptedException) {
+            }
+            synchronized(opened) {
+                for (r in opened) {
+                    try { r.close() } catch (ignored: Exception) {}
+                }
+                opened.clear()
+            }
+        }, "relay-close").apply { isDaemon = true }.start()
     }
 }
