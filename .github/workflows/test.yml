@@ -68,4 +68,19 @@ jobs:
         env:
           SMB_TEST_HOST: 127.0.0.1
           SMB_TEST_DIR: /srv/pub
-        run: ./gradlew testDebugUnitTest --stacktrace
+        run: ./gradlew testStandardDebugUnitTest --stacktrace
+
+      # 古い Fire TV（Android 5.1）用の版で、新しい Android にしかない機能を使っていないか確かめる
+      - name: Check old Fire TV compatibility (NewApi)
+        if: matrix.minp == 'SMB2'
+        run: |
+          ./gradlew lintOldFireTvDebug --stacktrace
+          REPORT=app/build/reports/lint-results-oldFireTvDebug.xml
+          ls -la app/build/reports/ || true
+          test -f "$REPORT"
+          if grep -q 'id="NewApi"' "$REPORT"; then
+            echo "古い Android では動かない呼び出しがあります："
+            grep -A6 'id="NewApi"' "$REPORT" | grep -E 'message=|file=|line=' | head -60
+            exit 1
+          fi
+          echo "NewApi の問題なし"

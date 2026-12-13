@@ -20,6 +20,18 @@ https://github.com/ssrad814/nas-photo-tv/releases/latest/download/ouchi-album.ap
 
 更新するときも同じ URL でダウンロードして上書きインストールする（設定とサムネイルは消えない）。
 
+## 古い Fire TV Stick（第2世代など、Fire OS 5）へのインストール
+
+Fire OS 5 の機種には、専用の版を入れる（入れ方は上と同じ。URL だけ違う）。
+
+```
+https://github.com/ssrad814/nas-photo-tv/releases/latest/download/ouchi-album-old-firetv.apk
+```
+
+- 主な使い方は、タブレットからの「テレビに映す」。NAS に届かない別の家でも、タブレットが NAS から読んでテレビに渡す（中継）
+- この機種では iPhone の写真（HEIC）と 4K 動画は表示できない
+- アプリを開いて「この画面のままお待ちください」と出ていれば準備完了
+
 ## Fire タブレットへのインストール
 
 1. 設定 → セキュリティとプライバシー → 提供元不明のアプリ → 「Silk ブラウザ」をオン
@@ -49,6 +61,7 @@ https://github.com/ssrad814/nas-photo-tv/releases/latest/download/ouchi-album.ap
 - 画面そのものではなく「どの写真か」だけを送り、テレビが NAS から元のファイルを読むので画質は落ちない
 - 両方とも同じ共有フォルダ名（例：share）で設定しておく
 - 家の LAN の中だけで動く（TCP 52987 番。家の外や Tailscale 経由からは受け付けない）
+- テレビが NAS に届かないとき（別の家・Tailscale を入れられない古い Fire TV）は、タブレットが NAS から読んでテレビに渡す（中継）。タブレットが「テレビに映した」ファイルだけを、推測できない合言葉つきのアドレスで、同じ Wi-Fi の中にだけ渡す
 - テレビ側でアプリを閉じている間は何も受け付けない
 
 ## しくみ

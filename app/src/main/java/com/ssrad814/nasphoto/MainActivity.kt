@@ -79,7 +79,8 @@ class MainActivity : Activity(), CastReceiver.Listener {
         if (!Device.isTv(this)) {
             menuButton.text = "≡ メニュー"
             menuButton.textSize = 16f
-            menuButton.setTextColor(getColor(R.color.text))
+            // 古い Fire TV（Android 5.1）でも動く書き方
+            @Suppress("DEPRECATION") menuButton.setTextColor(resources.getColor(R.color.text))
             menuButton.setBackgroundResource(R.drawable.button_bg)
             menuButton.setOnClickListener { showMenu() }
         }
@@ -117,8 +118,17 @@ class MainActivity : Activity(), CastReceiver.Listener {
             val c = Prefs.load(this)
             cfg = c
             if (!c.isValid) {
-                showMessage("はじめに、NAS の接続設定をしてください。", canRetry = false)
-                if (first) openSettings()
+                if (Device.isTv(this)) {
+                    // テレビは、NAS の設定がなくてもタブレットからの「テレビに映す」で使える（別の家の Fire TV など）
+                    showMessage(
+                        "タブレットの「📺 テレビ」から、写真や動画を映せます。\nこの画面のままお待ちください。\n\n" +
+                            "（このテレビで NAS を直接見るときは「設定」から接続設定をしてください）",
+                        canRetry = false,
+                    )
+                } else {
+                    showMessage("はじめに、NAS の接続設定をしてください。", canRetry = false)
+                    if (first) openSettings()
+                }
                 return
             }
             Nas.reset()
@@ -155,6 +165,10 @@ class MainActivity : Activity(), CastReceiver.Listener {
                 .putExtra(ViewerActivity.EXTRA_INDEX, index)
                 .putExtra(ViewerActivity.EXTRA_AUTOPLAY, play),
         )
+    }
+
+    override fun onCastRelay(url: String, name: String, video: Boolean, play: Boolean) {
+        startActivity(CastRelayActivity.intent(this, url, name, video, play))
     }
 
     override fun onCastToggle() {}

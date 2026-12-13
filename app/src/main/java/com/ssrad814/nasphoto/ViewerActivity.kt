@@ -498,7 +498,7 @@ class ViewerActivity : Activity(), CastReceiver.Listener {
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                 val current = items.getOrNull(index)
                 if (current?.kind == Kind.VIDEO && casting()) {
-                    sendToTv(CastProtocol.encode("toggle"))
+                    sendToTv { CastProtocol.encode("toggle") }
                     showTouchBar()
                 } else if (current?.kind == Kind.VIDEO) {
                     playVideo()
@@ -573,7 +573,11 @@ class ViewerActivity : Activity(), CastReceiver.Listener {
     }
 
     private fun stopCasting() {
-        sendToTv(CastProtocol.encode("stop"))
+        sendToTv { CastProtocol.encode("stop") }
+        try {
+            castWorker.execute { CastRelayServer.stop() } // 中継もやめる（「終わる」を送ったあと）
+        } catch (ignored: Exception) {
+        }
         CastSender.target = null
         updateSlideshowButton()
         showBadge("テレビの表示を終わりました")
@@ -584,19 +588,34 @@ class ViewerActivity : Activity(), CastReceiver.Listener {
     private fun sendCurrentToTv() {
         val e = items.getOrNull(index) ?: return
         if (!casting()) return
-        val line = CastProtocol.show(castShare, castFolder, e.name, play = e.kind == Kind.VIDEO)
+        val share = castShare
+        val folder = castFolder
+        val isVideo = e.kind == Kind.VIDEO
         val mySeq = ++castSeq
-        sendToTv(line) { mySeq == castSeq }
+        sendToTv({ mySeq == castSeq }) { t ->
+            // テレビが NAS に届かないとき用に、タブレットから読めるアドレスも付けて送る
+            CastProtocol.show(share, folder, e.name, play = isVideo, relayUrl = relayUrlFor(t, e), video = isVideo)
+        }
+    }
+
+    /** このファイルをテレビがタブレットから読むためのアドレス（中継） */
+    private fun relayUrlFor(t: CastSender.Target, e: Entry): String? {
+        val local = t.localHost ?: return null
+        return try {
+            "http://$local:${CastRelayServer.ensureStarted()}${CastRelayServer.register(e)}"
+        } catch (ex: Exception) {
+            null
+        }
     }
 
     /** 指示を送る。stillWanted が false になった（もっと新しい写真に移った）ら送らない */
-    private fun sendToTv(line: String, stillWanted: () -> Boolean = { true }) {
+    private fun sendToTv(stillWanted: () -> Boolean = { true }, makeLine: (CastSender.Target) -> String) {
         val t = CastSender.target ?: return
         try {
             castWorker.execute {
                 if (!stillWanted()) return@execute
                 val problem: Pair<String, Boolean>? = try {
-                    val r = CastSender.request(t.host, t.port, line)
+                    val r = CastSender.request(t.host, t.port, makeLine(t))
                     if (r.ok) null else r.message to false
                 } catch (ex: Exception) {
                     CastSender.describe(ex) to CastSender.isGone(ex)
@@ -625,6 +644,12 @@ class ViewerActivity : Activity(), CastReceiver.Listener {
         Session.items = items
         show(index)
         if (play && items.getOrNull(index)?.kind == Kind.VIDEO) playVideo()
+    }
+
+    override fun onCastRelay(url: String, name: String, video: Boolean, play: Boolean) {
+        stopSlideshow()
+        stopVideo()
+        startActivity(CastRelayActivity.intent(this, url, name, video, play))
     }
 
     override fun onCastToggle() {

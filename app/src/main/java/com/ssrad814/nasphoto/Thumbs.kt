@@ -242,6 +242,8 @@ object Thumbs {
             } catch (ignored: Throwable) {
             }
         }
+        // 古い Fire TV（Android 5.1）には、NAS の動画を少しずつ読んでサムネイルを作る仕組みがない
+        if (Build.VERSION.SDK_INT < 23) return null
         val ds = SmbMediaDataSource(e.file, e.size)
         val mmr = MediaMetadataRetriever()
         try {

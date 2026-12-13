@@ -34,24 +34,32 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
 
-      - name: Build release APK
-        run: ./gradlew assembleRelease --stacktrace
+      - name: Build release APKs
+        run: ./gradlew assembleStandardRelease assembleOldFireTvRelease --stacktrace
 
-      - name: Rename APK
-        run: cp app/build/outputs/apk/release/app-release.apk ouchi-album.apk
+      # ouchi-album.apk = これまでどおりの版（URL も同じ）
+      # ouchi-album-old-firetv.apk = 古い Fire TV Stick（Fire OS 5）用
+      - name: Rename APKs
+        run: |
+          cp app/build/outputs/apk/standard/release/app-standard-release.apk ouchi-album.apk
+          cp app/build/outputs/apk/oldFireTv/release/app-oldFireTv-release.apk ouchi-album-old-firetv.apk
 
       - uses: actions/upload-artifact@v7
         with:
           name: apk
-          path: ouchi-album.apk
+          path: |
+            ouchi-album.apk
+            ouchi-album-old-firetv.apk
 
       # Fire TV の Downloader アプリからは、いつも同じURLで最新版を取れる：
       # https://github.com/ssrad814/nas-photo-tv/releases/latest/download/ouchi-album.apk
+      # 古い Fire TV Stick（Fire OS 5）用：
+      # https://github.com/ssrad814/nas-photo-tv/releases/latest/download/ouchi-album-old-firetv.apk
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v1.0.${GITHUB_RUN_NUMBER}" ouchi-album.apk \
+          gh release create "v1.0.${GITHUB_RUN_NUMBER}" ouchi-album.apk ouchi-album-old-firetv.apk \
             --title "おうちアルバム 1.0.${GITHUB_RUN_NUMBER}" \
             --notes "コミット ${GITHUB_SHA::7} から自動ビルド" \
             --target "${GITHUB_SHA}" \

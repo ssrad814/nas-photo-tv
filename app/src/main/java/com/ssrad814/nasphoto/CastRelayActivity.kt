@@ -1,0 +1,302 @@
+package com.ssrad814.nasphoto
+
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Bitmap
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.KeyEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.ImageView
+import android.widget.ProgressBar
+import android.widget.TextView
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.Tracks
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.ui.PlayerView
+import java.util.concurrent.Executors
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * テレビ側：タブレットから中継された写真・動画を表示する画面。
+ * （テレビが NAS に届かないとき。たとえば別の家の古い Fire TV Stick）
+ * 操作はタブレットから。テレビのリモコンでも 決定＝一時停止／再生、戻る＝終わる。
+ */
+class CastRelayActivity : Activity(), CastReceiver.Listener {
+
+    companion object {
+        const val EXTRA_URL = "url"
+        const val EXTRA_NAME = "name"
+        const val EXTRA_VIDEO = "video"
+        const val EXTRA_PLAY = "play"
+
+        fun intent(a: Activity, url: String, name: String, video: Boolean, play: Boolean): Intent =
+            Intent(a, CastRelayActivity::class.java)
+                .putExtra(EXTRA_URL, url)
+                .putExtra(EXTRA_NAME, name)
+                .putExtra(EXTRA_VIDEO, video)
+                .putExtra(EXTRA_PLAY, play)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    }
+
+    private lateinit var image: ImageView
+    private lateinit var playerView: PlayerView
+    private lateinit var progress: ProgressBar
+    private lateinit var centerMsg: TextView
+    private lateinit var info: View
+    private lateinit var infoTitle: TextView
+    private lateinit var infoSub: TextView
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val loader = Executors.newSingleThreadExecutor()
+    private var player: ExoPlayer? = null
+    private var token = 0
+    private var url = ""
+    private var name = ""
+    private var video = false
+    private var screenW = 1920
+    private var screenH = 1080
+
+    private val hideInfo = Runnable { info.animate().alpha(0f).setDuration(300).start() }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_viewer)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        image = findViewById(R.id.image)
+        playerView = findViewById(R.id.player)
+        progress = findViewById(R.id.progress)
+        centerMsg = findViewById(R.id.center_msg)
+        info = findViewById(R.id.info)
+        infoTitle = findViewById(R.id.info_title)
+        infoSub = findViewById(R.id.info_sub)
+        playerView.setShowNextButton(false)
+        playerView.setShowPreviousButton(false)
+        playerView.setShowShuffleButton(false)
+        playerView.setShowSubtitleButton(false)
+        playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+        playerView.setControllerShowTimeoutMs(3000)
+        val dm = resources.displayMetrics
+        screenW = max(dm.widthPixels, dm.heightPixels).coerceAtLeast(640)
+        screenH = min(dm.widthPixels, dm.heightPixels).coerceAtLeast(360)
+        load(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        load(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        CastReceiver.acquire(this)
+        if (Device.isTv(this)) CastReceiver.listener = this
+    }
+
+    override fun onStop() {
+        super.onStop()
+        stopVideo()
+        if (CastReceiver.listener === this) CastReceiver.listener = null
+        CastReceiver.release(this)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        handler.removeCallbacksAndMessages(null)
+        loader.shutdownNow()
+        stopVideo()
+    }
+
+    private fun load(i: Intent) {
+        val u = i.getStringExtra(EXTRA_URL) ?: return
+        show(u, i.getStringExtra(EXTRA_NAME) ?: "", i.getBooleanExtra(EXTRA_VIDEO, false), i.getBooleanExtra(EXTRA_PLAY, false))
+    }
+
+    private fun show(u: String, n: String, isVideo: Boolean, play: Boolean) {
+        url = u
+        name = n
+        video = isVideo
+        val t = ++token
+        stopVideo()
+        centerMsg.visibility = View.GONE
+        infoTitle.text = n
+        infoSub.text = "📱 タブレットから表示しています"
+        showInfo()
+        if (isVideo) {
+            progress.visibility = View.GONE
+            image.setImageBitmap(null)
+            if (play) playVideo() else showCenter("▶  決定ボタンで再生")
+            return
+        }
+        progress.visibility = View.VISIBLE
+        val w = screenW
+        val h = screenH
+        val heif = n.substringAfterLast('.', "").lowercase().let { it == "heic" || it == "heif" }
+        loader.execute {
+            var problem: String? = null
+            val bmp: Bitmap? = try {
+                val bytes = CastRelay.download(u)
+                Images.decode(bytes, heif, w, h, crop = false)?.let { Images.scaleToFit(it, w, h) }
+            } catch (e: Throwable) {
+                problem = "タブレットから読み込めませんでした。"
+                null
+            }
+            runOnUiThread {
+                if (t != token || isFinishing) return@runOnUiThread
+                progress.visibility = View.GONE
+                if (bmp != null) {
+                    image.setImageBitmap(bmp)
+                } else {
+                    image.setImageBitmap(null)
+                    showCenter(
+                        problem ?: if (heif && Build.VERSION.SDK_INT < 28) {
+                            "iPhone の写真（HEIC 形式）は、このテレビでは表示できません。"
+                        } else {
+                            "この写真は表示できませんでした。"
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    private fun showInfo() {
+        handler.removeCallbacks(hideInfo)
+        info.animate().cancel()
+        info.alpha = 1f
+        handler.postDelayed(hideInfo, 3500)
+    }
+
+    private fun showCenter(text: String) {
+        centerMsg.text = text
+        centerMsg.visibility = View.VISIBLE
+    }
+
+    private fun playVideo() {
+        stopVideo()
+        centerMsg.visibility = View.GONE
+        val factory = DefaultHttpDataSource.Factory()
+            .setConnectTimeoutMs(8000)
+            .setReadTimeoutMs(20000)
+        val source = ProgressiveMediaSource.Factory(factory).createMediaSource(MediaItem.fromUri(url))
+        val p = ExoPlayer.Builder(this).build()
+        p.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) {
+                    handler.post {
+                        if (player === p) {
+                            stopVideo()
+                            showCenter("▶  もう一度見るには決定ボタン")
+                        }
+                    }
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                handler.post {
+                    if (player !== p) return@post
+                    stopVideo()
+                    val reason = when (error.errorCode / 1000) {
+                        4 -> "この動画の形式は、このテレビでは再生できません。"
+                        3 -> "この動画ファイルの形式を読み取れませんでした。"
+                        2 -> "タブレットから読み込めませんでした。"
+                        else -> "再生できませんでした。"
+                    }
+                    showCenter("$reason\n（${error.errorCodeName}）")
+                }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                if (tracks.containsType(C.TRACK_TYPE_VIDEO) && !tracks.isTypeSupported(C.TRACK_TYPE_VIDEO, true)) {
+                    handler.post {
+                        if (player === p) {
+                            stopVideo()
+                            showCenter("この動画の形式（4K など）は、このテレビでは再生できません。")
+                        }
+                    }
+                }
+            }
+        })
+        p.setMediaSource(source)
+        p.prepare()
+        p.playWhenReady = true
+        player = p
+        playerView.player = p
+        playerView.visibility = View.VISIBLE
+        image.visibility = View.INVISIBLE
+        info.alpha = 0f
+        playerView.requestFocus()
+    }
+
+    private fun stopVideo() {
+        val p = player ?: return
+        player = null
+        playerView.player = null
+        try {
+            p.release()
+        } catch (ignored: Exception) {
+        }
+        playerView.visibility = View.GONE
+        image.visibility = View.VISIBLE
+    }
+
+    private fun togglePlay() {
+        val p = player
+        if (p != null) {
+            if (p.isPlaying) p.pause() else p.play()
+            playerView.showController()
+        } else if (video) {
+            playVideo()
+        }
+    }
+
+    // ---- タブレットからの指示 ----
+
+    override fun onCastRelay(url: String, name: String, video: Boolean, play: Boolean) = show(url, name, video, play)
+
+    override fun onCastShow(items: List<Entry>, index: Int, play: Boolean) {
+        // テレビが NAS に届くようになった → いつもの表示画面で
+        Session.items = items
+        startActivity(
+            Intent(this, ViewerActivity::class.java)
+                .putExtra(ViewerActivity.EXTRA_INDEX, index)
+                .putExtra(ViewerActivity.EXTRA_AUTOPLAY, play),
+        )
+        finish()
+    }
+
+    override fun onCastToggle() = togglePlay()
+
+    override fun onCastStop() {
+        stopVideo()
+        finish()
+    }
+
+    // ---- リモコン ----
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val code = event.keyCode
+        val isSelect = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER ||
+            code == KeyEvent.KEYCODE_NUMPAD_ENTER || code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+        if (isSelect && (player == null || !playerView.isControllerFullyVisible)) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                if (video) togglePlay() else showInfo()
+            }
+            return true
+        }
+        if (player != null && code != KeyEvent.KEYCODE_BACK) {
+            return playerView.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
+        }
+        return super.dispatchKeyEvent(event)
+    }
+}

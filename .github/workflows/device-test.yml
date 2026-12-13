@@ -2,6 +2,7 @@ name: 端末テスト（エミュレーター）
 
 # Android エミュレーター上で、サムネイル作成・写真の表示用読み込み・動画再生を確かめる。
 # Fire OS 7 = Android 9（API 28）、Fire OS 8 = Android 11（API 30）
+# 古い Fire TV Stick 用の版は Fire OS 5 = Android 5.1（API 22）で「テレビに映す」の中継を確かめる
 on:
   workflow_dispatch:
   push:
@@ -18,8 +19,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [28, 30]
-    name: Android API ${{ matrix.api }}
+        include:
+          - api: 28
+            flavor: Standard
+            only: ""
+          - api: 30
+            flavor: Standard
+            only: ""
+          - api: 22
+            flavor: OldFireTv
+            only: "-Pandroid.testInstrumentationRunnerArguments.class=com.ssrad814.nasphoto.RelayOnDeviceTest"
+    name: Android API ${{ matrix.api }} (${{ matrix.flavor }})
     steps:
       - uses: actions/checkout@v7
 
@@ -75,7 +85,7 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 900
           script: |
-            ./gradlew connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.smbHost=10.0.2.2 --stacktrace || touch /tmp/failed
+            ./gradlew connected${{ matrix.flavor }}DebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.smbHost=10.0.2.2 ${{ matrix.only }} --stacktrace || touch /tmp/failed
             adb logcat -d -s MediaTest:I | tail -150
             test ! -f /tmp/failed
 

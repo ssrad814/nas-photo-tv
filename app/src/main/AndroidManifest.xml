@@ -18,7 +18,9 @@
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:largeHeap="true"
-        android:theme="@style/AppTheme">
+        android:theme="@style/AppTheme"
+        android:usesCleartextTraffic="true">
+        <!-- ↑ 「テレビに映す」の中継（家の LAN の中だけ、タブレット → テレビ）で http を使うため -->
 
         <activity
             android:name=".MainActivity"
@@ -36,6 +38,14 @@
             android:name=".ViewerActivity"
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density"
             android:exported="false"
+            android:theme="@style/ViewerTheme" />
+
+        <!-- テレビ側：タブレットから中継された写真・動画を表示する -->
+        <activity
+            android:name=".CastRelayActivity"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density"
+            android:exported="false"
+            android:launchMode="singleTop"
             android:theme="@style/ViewerTheme" />
 
         <activity

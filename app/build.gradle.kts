@@ -19,6 +19,22 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // 同じ中身から 2 種類の APK を作る
+    //  standard   : これまでの版（Fire OS 6 以降の Fire TV・Fire タブレット）。設定・URL は今までどおり
+    //  oldFireTv  : 古い Fire TV Stick（第2世代など、Fire OS 5 = Android 5.1）用
+    flavorDimensions += "device"
+    productFlavors {
+        create("standard") {
+            dimension = "device"
+            isDefault = true
+        }
+        create("oldFireTv") {
+            dimension = "device"
+            minSdk = 22
+            versionNameSuffix = "-old"
+        }
+    }
+
     // 署名鍵を固定 → 新しいビルドを「上書きインストール」でき、接続設定やサムネイルが消えない
     signingConfigs {
         create("fixed") {

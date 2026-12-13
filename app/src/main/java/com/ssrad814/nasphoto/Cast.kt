@@ -48,12 +48,36 @@ object CastProtocol {
     fun encode(cmd: String, params: List<Pair<String, String>> = emptyList()): String =
         "$MAGIC $cmd ${query(params)}".trimEnd()
 
-    /** 写真・動画を出す指示。folder は共有フォルダの中のフォルダ名を順に並べたもの */
-    fun show(share: String, folder: List<String>, name: String, play: Boolean): String =
-        encode(
+    /**
+     * 写真・動画を出す指示。folder は共有フォルダの中のフォルダ名を順に並べたもの。
+     * relayUrl：テレビが NAS に届かないときに、タブレットから読むためのアドレス（中継）
+     */
+    fun show(
+        share: String,
+        folder: List<String>,
+        name: String,
+        play: Boolean,
+        relayUrl: String? = null,
+        video: Boolean = false,
+    ): String {
+        val relay = if (relayUrl != null) listOf("url" to relayUrl, "kind" to if (video) "video" else "image") else emptyList()
+        return encode(
             "show",
-            listOf("share" to share) + folder.map { "f" to it } + listOf("name" to name, "play" to if (play) "1" else "0"),
+            listOf("share" to share) + folder.map { "f" to it } + listOf("name" to name, "play" to if (play) "1" else "0") + relay,
         )
+    }
+
+    /** 中継のアドレスとして受け付けてよいか（家の LAN の IP アドレスの http だけ） */
+    fun isAllowedRelayUrl(url: String): Boolean = try {
+        val u = java.net.URL(url)
+        val host = u.host ?: ""
+        u.protocol == "http" &&
+            host.matches(Regex("""\d{1,3}(\.\d{1,3}){3}""")) &&
+            InetAddress.getByName(host).let { it.isSiteLocalAddress || it.isLinkLocalAddress } &&
+            u.path.startsWith("/m/")
+    } catch (e: Exception) {
+        false
+    }
 
     fun decode(line: String): Message? {
         val parts = line.trim().split(' ', limit = 3)
@@ -129,6 +153,9 @@ object CastReceiver {
     /** 指示を受けて画面を動かす係（いま前に出ている画面がなる） */
     interface Listener {
         fun onCastShow(items: List<Entry>, index: Int, play: Boolean)
+
+        /** テレビが NAS に届かないとき：タブレットから中継されたものを表示する */
+        fun onCastRelay(url: String, name: String, video: Boolean, play: Boolean)
         fun onCastToggle()
         fun onCastStop()
     }
@@ -279,19 +306,46 @@ object CastReceiver {
         }
     }
 
+    // NAS に届かなかったら、しばらくは中継だけを使う（毎回つながるのを待たない）
+    @Volatile
+    private var directDownUntil = 0L
+
     private fun show(c: Context, m: CastProtocol.Message): String {
-        val cfg = Prefs.load(c)
-        if (!cfg.isValid) return CastProtocol.err("テレビ側のおうちアルバムで、NAS の接続設定がまだされていません")
-        val share = m.first("share") ?: ""
-        val tvShare = cfg.share.trim().trim('/', '\\')
-        if (!share.equals(tvShare, ignoreCase = true)) {
-            return CastProtocol.err("テレビ側の共有フォルダ（$tvShare）と、タブレット側の共有フォルダ（$share）が違います")
-        }
         val folder = m.all("f")
         val name = m.first("name") ?: ""
         if (!CastProtocol.isSafeName(name) || folder.any { !CastProtocol.isSafeName(it) }) {
             return CastProtocol.err("ファイルの指定が正しくありません")
         }
+        val play = m.first("play") == "1"
+        val url = m.first("url")?.takeIf { CastProtocol.isAllowedRelayUrl(it) }
+        val cfg = Prefs.load(c)
+        val share = m.first("share") ?: ""
+        val tvShare = cfg.share.trim().trim('/', '\\')
+        val sameShare = cfg.isValid && share.equals(tvShare, ignoreCase = true)
+
+        // 1) テレビ自身が NAS に届くなら、NAS から直接読む（元の画質・タブレットの負担なし）
+        if (sameShare && !(url != null && System.currentTimeMillis() < directDownUntil)) {
+            try {
+                if (showDirect(c, cfg, folder, name, play)) return CastProtocol.ok()
+                if (url == null) return CastProtocol.err("テレビ側で「$name」が見つかりませんでした")
+            } catch (e: Exception) {
+                if (url == null) throw e
+                if (!Nas.isDefinitiveError(e)) directDownUntil = System.currentTimeMillis() + 5 * 60_000L
+            }
+        }
+
+        // 2) 届かない（別の家の古い Fire TV など）→ タブレットから中継してもらう
+        if (url != null) {
+            val video = m.first("kind") == "video"
+            main.post { listener?.onCastRelay(url, name, video, play) }
+            return CastProtocol.ok(listOf("via" to "relay"))
+        }
+        if (!cfg.isValid) return CastProtocol.err("テレビ側のおうちアルバムで、NAS の接続設定がまだされていません")
+        return CastProtocol.err("テレビ側の共有フォルダ（$tvShare）と、タブレット側の共有フォルダ（$share）が違います")
+    }
+
+    /** テレビの接続設定で NAS から一覧を取り、そのファイルを表示する。見つからなければ false */
+    private fun showDirect(c: Context, cfg: NasConfig, folder: List<String>, name: String, play: Boolean): Boolean {
         val sort = Prefs.sortMode(c)
         val key = "${Prefs.revision(c)}|$sort|${folder.joinToString("/")}"
         var items = if (key == cacheKey) cacheItems else emptyList()
@@ -304,12 +358,11 @@ object CastReceiver {
             cacheItems = items
             idx = items.indexOfFirst { it.name == name }
         }
-        if (idx < 0) return CastProtocol.err("テレビ側で「$name」が見つかりませんでした")
-        val play = m.first("play") == "1"
+        if (idx < 0) return false
         val list = items
         val i = idx
         main.post { listener?.onCastShow(list, i, play) }
-        return CastProtocol.ok()
+        return true
     }
 
     private fun deviceName(c: Context): String {
@@ -325,26 +378,31 @@ object CastReceiver {
 /** タブレット側：テレビを探して、指示を送る */
 object CastSender {
 
-    class Target(val host: String, val port: Int, val name: String)
+    /** localHost：テレビから見たタブレットのアドレス（中継のときに使う） */
+    class Target(val host: String, val port: Int, val name: String, val localHost: String? = null)
 
     /** いま表示先にしているテレビ（null なら「テレビに映す」はオフ） */
     @Volatile
     var target: Target? = null
 
     /** 1 つの指示を送って、返事を受け取る（通信するので UI スレッドで呼ばない） */
-    fun request(host: String, port: Int, line: String, connectTimeoutMs: Int = 3000, readTimeoutMs: Int = 20000): CastProtocol.Response {
+    fun request(host: String, port: Int, line: String, connectTimeoutMs: Int = 3000, readTimeoutMs: Int = 20000): CastProtocol.Response =
+        exchange(host, port, line, connectTimeoutMs, readTimeoutMs).first
+
+    /** 返事と、この接続でのタブレット側のアドレス */
+    private fun exchange(host: String, port: Int, line: String, connectTimeoutMs: Int, readTimeoutMs: Int): Pair<CastProtocol.Response, String?> {
         Socket().use { s ->
             s.connect(InetSocketAddress(host, port), connectTimeoutMs)
             s.soTimeout = readTimeoutMs
             CastProtocol.writeLine(s.getOutputStream(), line)
             val resp = CastProtocol.readLine(s.getInputStream()) ?: throw IOException("テレビから返事がありませんでした")
-            return CastProtocol.parseResponse(resp)
+            return CastProtocol.parseResponse(resp) to s.localAddress?.hostAddress
         }
     }
 
     fun hello(host: String, port: Int = CastProtocol.PORT, connectTimeoutMs: Int = 600): Target? = try {
-        val r = request(host, port, CastProtocol.encode("hello"), connectTimeoutMs, 3000)
-        if (r.ok) Target(host, port, r.first("name")?.takeIf { it.isNotBlank() } ?: host) else null
+        val (r, local) = exchange(host, port, CastProtocol.encode("hello"), connectTimeoutMs, 3000)
+        if (r.ok) Target(host, port, r.first("name")?.takeIf { it.isNotBlank() } ?: host, local) else null
     } catch (ignored: Exception) {
         null
     }
