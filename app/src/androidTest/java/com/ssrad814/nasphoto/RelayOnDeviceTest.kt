@@ -121,10 +121,16 @@ class RelayOnDeviceTest {
         return r
     }
 
+    /**
+     * H.264 の動画。古い Android（5.1）のエミュレーターはソフトウェア解読器が High プロファイルを解読できないので
+     * Baseline 版で確かめる（中継の読み込み・シークの確認が目的。実機の Fire TV は専用の部品で解読する）
+     */
+    private val h264Clip: String get() = if (Build.VERSION.SDK_INT < 23) "clip_base.mp4" else "clip.mp4"
+
     @Test
     fun video_h264_mp4_playsAndSeeks() {
         // moov が後ろにある MP4 → 途中から読む（Range）ができないと再生できない
-        val r = playViaHttp("clip.mp4")
+        val r = playViaHttp(h264Clip)
         assertTrue(r, r.startsWith("ok video=true audio=true") && !r.endsWith("frames=0"))
     }
 
@@ -174,7 +180,7 @@ class RelayOnDeviceTest {
 
     @Test
     fun relayScreen_playsVideo_andTogglesFromTablet() {
-        val act = startRelayScreen("clip.mp4", video = true)
+        val act = startRelayScreen(h264Clip, video = true)
         try {
             assertTrue("動画が再生される", waitUntil(30_000) { act.findViewById<View>(R.id.player).visibility == View.VISIBLE })
             Thread.sleep(3000)
