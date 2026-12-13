@@ -87,9 +87,17 @@
             android:id="@+id/btn_next"
             style="@style/TvButton"
             android:layout_marginTop="0dp"
-            android:layout_marginEnd="0dp"
             android:focusable="false"
             android:text="次 ▶" />
+
+        <!-- 同じ Wi-Fi のテレビ（おうちアルバムを開いている Fire TV）に映す -->
+        <Button
+            android:id="@+id/btn_cast"
+            style="@style/TvButton"
+            android:layout_marginTop="0dp"
+            android:layout_marginEnd="0dp"
+            android:focusable="false"
+            android:text="📺 テレビ" />
     </LinearLayout>
 
     <LinearLayout

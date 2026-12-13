@@ -20,7 +20,7 @@ import jcifs.smb.SmbFile
 import java.util.concurrent.Executors
 
 /** フォルダ一覧（サムネイル付き）の画面 */
-class MainActivity : Activity() {
+class MainActivity : Activity(), CastReceiver.Listener {
 
     companion object {
         /** テレビでの列数（これまでと同じ） */
@@ -107,6 +107,9 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        // テレビでは、開いている間だけタブレットからの「テレビに映す」を受け付ける
+        CastReceiver.acquire(this)
+        if (Device.isTv(this)) CastReceiver.listener = this
         val rev = Prefs.revision(this)
         if (rev != loadedRevision) {
             val first = loadedRevision < 0
@@ -139,7 +142,24 @@ class MainActivity : Activity() {
     override fun onStop() {
         super.onStop()
         Thumbs.cancelPending()
+        if (CastReceiver.listener === this) CastReceiver.listener = null
+        CastReceiver.release(this)
     }
+
+    // ---- タブレットから「テレビに映す」（テレビ側） ----
+
+    override fun onCastShow(items: List<Entry>, index: Int, play: Boolean) {
+        Session.items = items
+        startActivity(
+            Intent(this, ViewerActivity::class.java)
+                .putExtra(ViewerActivity.EXTRA_INDEX, index)
+                .putExtra(ViewerActivity.EXTRA_AUTOPLAY, play),
+        )
+    }
+
+    override fun onCastToggle() {}
+
+    override fun onCastStop() {}
 
     override fun onDestroy() {
         super.onDestroy()
@@ -345,6 +365,8 @@ class MainActivity : Activity() {
         val idx = media.indexOf(e)
         if (idx < 0) return
         Session.items = media
+        Session.share = cfg?.share?.trim()?.trim('/', '\\') ?: ""
+        Session.folder = (cfg?.folderSegments() ?: emptyList()) + currentPath
         startActivity(Intent(this, ViewerActivity::class.java).putExtra(ViewerActivity.EXTRA_INDEX, idx))
     }
 

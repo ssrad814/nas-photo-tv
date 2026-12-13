@@ -419,7 +419,8 @@ object Nas {
         }
     }
 
-    private fun localIPv4(): Inet4Address? {
+    /** この端末の家のネットワークでのアドレス（Tailscale の 100.x は含まない） */
+    fun localIPv4(): Inet4Address? {
         val ifs = NetworkInterface.getNetworkInterfaces() ?: return null
         for (ni in ifs.toList()) {
             try {

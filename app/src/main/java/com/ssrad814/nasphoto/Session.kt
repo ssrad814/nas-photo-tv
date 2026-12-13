@@ -15,6 +15,10 @@ object Session {
 
     /** ビューアで最後に見ていたファイル（一覧に戻ったときにそこへカーソルを合わせる） */
     var lastViewedKey: String? = null
+
+    /** items がある共有フォルダの名前と、その中のフォルダ（「テレビに映す」でテレビに場所を伝えるため） */
+    var share: String = ""
+    var folder: List<String> = emptyList()
 }
 
 /** エラーを、わかりやすい日本語にする */

@@ -79,6 +79,10 @@ object Prefs {
     fun slideshowVideos(c: Context): Boolean = sp(c).getBoolean("slideshow_videos", false)
     fun setSlideshowVideos(c: Context, v: Boolean) = sp(c).edit().putBoolean("slideshow_videos", v).apply()
 
+    /** 「テレビに映す」で前回使ったテレビのアドレス（次回すぐ見つけるため） */
+    fun castLastHost(c: Context): String = sp(c).getString("cast_last_host", "") ?: ""
+    fun setCastLastHost(c: Context, v: String) = sp(c).edit().putString("cast_last_host", v).apply()
+
     /** 接続設定を開くときの暗証番号（空なら暗証番号なし＝これまでと同じ） */
     fun settingsPin(c: Context): String = sp(c).getString("settings_pin", "") ?: ""
     fun setSettingsPin(c: Context, v: String) = sp(c).edit().putString("settings_pin", v.trim()).apply()

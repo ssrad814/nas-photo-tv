@@ -1,6 +1,7 @@
 package com.ssrad814.nasphoto
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
@@ -34,10 +35,13 @@ import kotlin.math.max
 import kotlin.math.min
 
 /** 写真・動画の全画面表示（左右で前後、▶❚❚でスライドショー） */
-class ViewerActivity : Activity() {
+class ViewerActivity : Activity(), CastReceiver.Listener {
 
     companion object {
         const val EXTRA_INDEX = "index"
+
+        /** テレビ側：タブレットから動画を送られたときは、すぐ再生する */
+        const val EXTRA_AUTOPLAY = "autoplay"
     }
 
     private lateinit var image: ImageView
@@ -62,7 +66,17 @@ class ViewerActivity : Activity() {
     private var isTv = true
     private lateinit var touchBar: View
     private lateinit var btnSlideshow: Button
+    private lateinit var btnCast: Button
     private lateinit var gestures: GestureDetector
+
+    // 「テレビに映す」（タブレット側）
+    private var castShare = ""
+    private var castFolder: List<String> = emptyList()
+
+    @Volatile
+    private var castSeq = 0
+    private val castWorker = Executors.newSingleThreadExecutor()
+    private val castSend = Runnable { sendCurrentToTv() }
 
     private val handler = Handler(Looper.getMainLooper())
     private val loader = Executors.newFixedThreadPool(2)
@@ -123,23 +137,36 @@ class ViewerActivity : Activity() {
         setupTouch()
 
         items = Session.items
+        castShare = Session.share
+        castFolder = Session.folder
         if (items.isEmpty()) {
             finish()
             return
         }
         show(intent.getIntExtra(EXTRA_INDEX, 0).coerceIn(0, items.size - 1))
+        if (intent.getBooleanExtra(EXTRA_AUTOPLAY, false) && items.getOrNull(index)?.kind == Kind.VIDEO) playVideo()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // テレビでは、表示中もタブレットからの「テレビに映す」を受け付ける
+        CastReceiver.acquire(this)
+        if (isTv) CastReceiver.listener = this
     }
 
     override fun onStop() {
         super.onStop()
         stopSlideshow()
         stopVideo()
+        if (CastReceiver.listener === this) CastReceiver.listener = null
+        CastReceiver.release(this)
     }
 
     override fun onDestroy() {
         super.onDestroy()
         handler.removeCallbacksAndMessages(null)
         loader.shutdownNow()
+        castWorker.shutdown() // 送りかけの指示（「終わる」など）は送り切る
         cache.evictAll()
     }
 
@@ -185,7 +212,14 @@ class ViewerActivity : Activity() {
                 val poster = Thumbs.cached(e.key)
                 image.setImageBitmap(poster)
                 if (poster == null) Thumbs.request(e, posterTarget)
-                if (slideshow) {
+                if (casting()) {
+                    // テレビに映している間は、タブレットでは再生しない（音が二重になるため）
+                    if (slideshow) {
+                        advanceSlideshow()
+                        return
+                    }
+                    showCenter("📺 テレビで再生します\nタップで一時停止／再生", 0)
+                } else if (slideshow) {
                     if (Prefs.slideshowVideos(this)) playVideo() else advanceSlideshow()
                 } else {
                     showCenter(playHint(), 0)
@@ -193,6 +227,11 @@ class ViewerActivity : Activity() {
                 prefetch(index + 1)
             }
             Kind.FOLDER -> {}
+        }
+        if (casting()) {
+            // 続けてめくったときは、最後に止まった写真だけを送る
+            handler.removeCallbacks(castSend)
+            handler.postDelayed(castSend, 250)
         }
     }
 
@@ -202,6 +241,7 @@ class ViewerActivity : Activity() {
         parts.add("${index + 1} / ${items.size}")
         if (e.modified > 0) parts.add(dateFormat.format(Date(e.modified)))
         if (e.size > 0) parts.add(String.format(Locale.JAPAN, "%.1f MB", e.size / 1024.0 / 1024.0))
+        CastSender.target?.takeIf { !isTv }?.let { parts.add("📺 ${it.name} に表示中") }
         infoSub.text = parts.joinToString("　　")
         showInfo(if (slideshow) 1500L else 3500L)
     }
@@ -437,6 +477,8 @@ class ViewerActivity : Activity() {
             toggleSlideshow()
             showTouchBar()
         }
+        btnCast = findViewById(R.id.btn_cast)
+        btnCast.setOnClickListener { onCastButton() }
         val density = resources.displayMetrics.density
         gestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent): Boolean = true
@@ -455,7 +497,10 @@ class ViewerActivity : Activity() {
 
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                 val current = items.getOrNull(index)
-                if (current?.kind == Kind.VIDEO) {
+                if (current?.kind == Kind.VIDEO && casting()) {
+                    sendToTv(CastProtocol.encode("toggle"))
+                    showTouchBar()
+                } else if (current?.kind == Kind.VIDEO) {
                     playVideo()
                 } else {
                     showInfo()
@@ -477,6 +522,126 @@ class ViewerActivity : Activity() {
     private fun updateSlideshowButton() {
         if (!::btnSlideshow.isInitialized) return
         btnSlideshow.text = if (slideshow) "❚❚ 停止" else "▶ スライドショー"
+        if (::btnCast.isInitialized) btnCast.text = if (casting()) "📺 終了" else "📺 テレビ"
+    }
+
+    // ---- テレビに映す（タブレット側） ----
+
+    private fun casting(): Boolean = !isTv && CastSender.target != null
+
+    private fun onCastButton() {
+        val t = CastSender.target
+        if (t != null) {
+            AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("📺 ${t.name} に表示中")
+                .setItems(arrayOf("テレビの表示を終わる", "このまま続ける")) { _, which ->
+                    if (which == 0) stopCasting()
+                }
+                .show()
+            return
+        }
+        showCenter("テレビを探しています…", 0)
+        val last = Prefs.castLastHost(this)
+        castWorker.execute {
+            val found = CastSender.discover(last)
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                centerMsg.visibility = View.GONE
+                when (found.size) {
+                    0 -> showCenter(
+                        "テレビが見つかりませんでした。\n" +
+                            "テレビで「おうちアルバム」を開いて、タブレットと同じ Wi-Fi につないでから、もう一度押してください。",
+                        6000,
+                    )
+                    1 -> startCasting(found[0])
+                    else -> AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                        .setTitle("どのテレビに映しますか？")
+                        .setItems(found.map { "${it.name}（${it.host}）" }.toTypedArray()) { _, which -> startCasting(found[which]) }
+                        .show()
+                }
+            }
+        }
+    }
+
+    private fun startCasting(t: CastSender.Target) {
+        CastSender.target = t
+        Prefs.setCastLastHost(this, t.host)
+        showBadge("📺 ${t.name} に映します")
+        // いま表示している写真から送る（動画はタブレットでの再生を止めてテレビで再生）
+        show(index)
+        updateSlideshowButton()
+    }
+
+    private fun stopCasting() {
+        sendToTv(CastProtocol.encode("stop"))
+        CastSender.target = null
+        updateSlideshowButton()
+        showBadge("テレビの表示を終わりました")
+        items.getOrNull(index)?.let { updateInfo(it) }
+        if (items.getOrNull(index)?.kind == Kind.VIDEO) showCenter(playHint(), 0)
+    }
+
+    private fun sendCurrentToTv() {
+        val e = items.getOrNull(index) ?: return
+        if (!casting()) return
+        val line = CastProtocol.show(castShare, castFolder, e.name, play = e.kind == Kind.VIDEO)
+        val mySeq = ++castSeq
+        sendToTv(line) { mySeq == castSeq }
+    }
+
+    /** 指示を送る。stillWanted が false になった（もっと新しい写真に移った）ら送らない */
+    private fun sendToTv(line: String, stillWanted: () -> Boolean = { true }) {
+        val t = CastSender.target ?: return
+        try {
+            castWorker.execute {
+                if (!stillWanted()) return@execute
+                val problem: Pair<String, Boolean>? = try {
+                    val r = CastSender.request(t.host, t.port, line)
+                    if (r.ok) null else r.message to false
+                } catch (ex: Exception) {
+                    CastSender.describe(ex) to CastSender.isGone(ex)
+                }
+                if (problem != null) {
+                    runOnUiThread {
+                        if (isFinishing) return@runOnUiThread
+                        if (problem.second && CastSender.target === t) {
+                            CastSender.target = null
+                            updateSlideshowButton()
+                        }
+                        showCenter("テレビに映せませんでした。\n${problem.first}", 6000)
+                    }
+                }
+            }
+        } catch (ignored: Exception) {
+            // 画面を閉じたあと
+        }
+    }
+
+    // ---- タブレットから「テレビに映す」を受けたとき（テレビ側） ----
+
+    override fun onCastShow(items: List<Entry>, index: Int, play: Boolean) {
+        stopSlideshow()
+        this.items = items
+        Session.items = items
+        show(index)
+        if (play && items.getOrNull(index)?.kind == Kind.VIDEO) playVideo()
+    }
+
+    override fun onCastToggle() {
+        val p = player
+        if (p != null) {
+            if (p.isPlaying) p.pause() else p.play()
+            playerView.showController()
+        } else if (items.getOrNull(index)?.kind == Kind.VIDEO) {
+            playVideo()
+        }
+    }
+
+    override fun onCastStop() {
+        stopSlideshow()
+        stopVideo()
+        Session.lastViewedKey = items.getOrNull(index)?.key
+        finish()
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
