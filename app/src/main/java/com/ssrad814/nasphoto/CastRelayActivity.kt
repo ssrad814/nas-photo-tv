@@ -158,10 +158,14 @@ class CastRelayActivity : Activity(), CastReceiver.Listener {
 
     override fun onDestroy() {
         super.onDestroy()
-        dlToken++ // 読み込み途中なら止める（続きは次回）
+        dlToken++ // 読み込み途中なら止める
         handler.removeCallbacksAndMessages(null)
         loader.shutdownNow()
         stopVideo()
+        // 画面を閉じたら、テレビに読み込んだ動画は消す
+        val ctx = applicationContext
+        val id = item?.id ?: ""
+        if (id.isNotEmpty()) Thread { RelayVideoCache.delete(ctx, id) }.start()
     }
 
     private fun load(i: Intent) {
@@ -181,6 +185,8 @@ class CastRelayActivity : Activity(), CastReceiver.Listener {
     private fun show(it: CastRelayItem) {
         val u = it.url
         val n = it.name
+        // 別のものに移ったら、前の動画（読み込んだもの・読み込み途中のもの）は消す
+        item?.let { prev -> if (prev.id.isNotEmpty() && prev.id != it.id) RelayVideoCache.delete(this, prev.id) }
         item = it
         url = u
         name = n
@@ -265,7 +271,7 @@ class CastRelayActivity : Activity(), CastReceiver.Listener {
         val u = it.url
         val id = it.id
         loader.execute {
-            RelayVideoCache.makeRoom(this, id, size)
+            RelayVideoCache.keepOnly(this, id)
             val startBytes = if (part.exists()) part.length() else 0L
             val startAt = SystemClock.elapsedRealtime()
             var lastUi = 0L
@@ -371,6 +377,8 @@ class CastRelayActivity : Activity(), CastReceiver.Listener {
                     handler.post {
                         if (player === p) {
                             stopVideo()
+                            // 見終わったら、テレビに読み込んだ動画は消す（もう一度見るときは読み込み直す）
+                            item?.id?.let { id -> RelayVideoCache.delete(this@CastRelayActivity, id) }
                             showCenter("▶  もう一度見るには決定ボタン")
                         }
                     }

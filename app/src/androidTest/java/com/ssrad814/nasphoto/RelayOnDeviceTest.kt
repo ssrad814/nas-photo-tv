@@ -225,17 +225,27 @@ class RelayOnDeviceTest {
             Log.i(TAG, "再生バーで移動したあと: pos=${st?.positionMs} dur=${st?.durationMs} playing=${st?.playing}")
             assertTrue("再生状態が出ている", st != null && st.video && st.name == e.name && st.durationMs > 0)
             assertTrue("位置が動いている（${st!!.positionMs}）", st.positionMs >= 4_000)
+            // 見終わったら、テレビに読み込んだ動画は消える
+            assertTrue("最後まで再生される", waitUntil(20_000) { act.findViewById<View>(R.id.player).visibility != View.VISIBLE })
+            assertTrue("見終わった動画が消えている", waitUntil(3_000) { !RelayVideoCache.done(ctx, e.key).exists() && !RelayVideoCache.part(ctx, e.key).exists() })
         } finally {
             inst.runOnMainSync { act.finish() }
         }
-        // 2 回目は読み込み済みなので、すぐ再生
-        val start = System.currentTimeMillis()
-        val act2 = startRelayScreen(h264Clip, video = true, prepare = true)
+    }
+
+    @Test
+    fun relayScreen_deletesWhenMovingOn() {
+        val e = entries[h264Clip]!!
+        RelayVideoCache.delete(ctx, e.key)
+        val act = startRelayScreen(h264Clip, video = true, prepare = true)
         try {
-            assertTrue("2 回目はすぐ再生", waitUntil(5_000) { act2.findViewById<View>(R.id.player).visibility == View.VISIBLE })
-            Log.i(TAG, "2回目の再生開始まで ${System.currentTimeMillis() - start} ms")
+            assertTrue("読み込み後に再生される", waitUntil(60_000) { act.findViewById<View>(R.id.player).visibility == View.VISIBLE })
+            assertTrue(RelayVideoCache.done(ctx, e.key).exists())
+            // タブレットで次の写真にめくった
+            inst.runOnMainSync { act.onCastRelay(CastRelayItem(relayUrl("landscape_exif.jpg"), "landscape_exif.jpg", video = false, play = false)) }
+            assertTrue("別のものに移ったら消える", waitUntil(3_000) { !RelayVideoCache.done(ctx, e.key).exists() })
         } finally {
-            inst.runOnMainSync { act2.finish() }
+            inst.runOnMainSync { act.finish() }
         }
     }
 

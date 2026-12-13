@@ -435,11 +435,11 @@ class ParallelSmbInputStream(
 
 /**
  * テレビ側：先に読み込んだ動画の置き場所（アプリのキャッシュ）。
- * 最近の数本だけを残し、合計 1GB・空き容量 300MB を超えないようにする。
- * （Fire TV の「データを消去」「キャッシュを消去」で消える。写真や NAS には影響しない）
+ * 置くのは今見ている 1 本だけ（500MB まで・空き容量 300MB は残す）。見終わったら・別のものに移ったら消す。
+ * （写真や NAS には影響しない）
  */
 object RelayVideoCache {
-    private const val MAX_TOTAL = 1024L * 1024 * 1024
+    const val MAX_SIZE = 500L * 1024 * 1024
     private const val KEEP_FREE = 300L * 1024 * 1024
 
     fun dir(c: Context): File = File(c.cacheDir, "relay-video").apply { mkdirs() }
@@ -450,23 +450,26 @@ object RelayVideoCache {
 
     /** この大きさの動画を、テレビに置けるか */
     fun canStore(c: Context, size: Long): Boolean {
-        if (size <= 0 || size > MAX_TOTAL) return false
+        if (size <= 0 || size > MAX_SIZE) return false
         val d = dir(c)
         val reclaimable = d.listFiles()?.sumOf { it.length() } ?: 0L
         return d.usableSpace + reclaimable - size > KEEP_FREE
     }
 
-    /** 新しく置く前に、古いものから消して場所をあける（読み込み途中の同じ動画は残す） */
-    fun makeRoom(c: Context, keepId: String, need: Long) {
-        val d = dir(c)
-        val files = d.listFiles()?.filter { !it.name.startsWith("$keepId.") }?.sortedBy { it.lastModified() } ?: return
-        for (f in files) if (f.name.endsWith(".part")) f.delete()
-        var total = d.listFiles()?.sumOf { it.length() } ?: 0L
-        for (f in files) {
-            if (!f.exists()) continue
-            if (total + need <= MAX_TOTAL && d.usableSpace - need > KEEP_FREE) break
-            total -= f.length()
-            f.delete()
-        }
+    /** 今の 1 本（keepId）以外を消す */
+    fun keepOnly(c: Context, keepId: String) {
+        dir(c).listFiles()?.forEach { f -> if (!f.name.startsWith("$keepId.")) f.delete() }
+    }
+
+    /** 見終わった・もう使わない動画を消す */
+    fun delete(c: Context, id: String) {
+        if (id.isEmpty()) return
+        done(c, id).delete()
+        part(c, id).delete()
+    }
+
+    /** 全部消す */
+    fun clear(c: Context) {
+        dir(c).listFiles()?.forEach { it.delete() }
     }
 }
