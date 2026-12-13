@@ -38,6 +38,8 @@ object Images {
         }
     }
 
+    // 呼ぶ前に Android 9 以降かを確かめている（古い Fire TV では呼ばない）
+    @android.annotation.TargetApi(28)
     private fun decodeWithImageDecoder(bytes: ByteArray, reqW: Int, reqH: Int, crop: Boolean): Bitmap {
         val src = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
         return ImageDecoder.decodeBitmap(src) { decoder, info, _ ->

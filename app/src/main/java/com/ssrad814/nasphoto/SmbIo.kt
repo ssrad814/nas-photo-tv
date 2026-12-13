@@ -41,6 +41,8 @@ fun readAllBytes(file: SmbFile, knownSize: Long, maxBytes: Long = 80L * 1024 * 1
  * 動画のサムネイル作成用（Android の MediaMetadataRetriever に渡す）。
  * 必要な部分だけを NAS から読むので、大きな動画でも全部はダウンロードしない。
  */
+// Android 6 以降だけで使う（Thumbs で確かめてから作る）
+@android.annotation.TargetApi(23)
 class SmbMediaDataSource(private val file: SmbFile, knownSize: Long) : MediaDataSource() {
     private val length: Long = if (knownSize > 0) knownSize else file.length()
     private var raf: SmbRandomAccessFile? = null

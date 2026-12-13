@@ -357,8 +357,9 @@ object Nas {
         val byName = Comparator<Entry> { a, b -> NaturalOrder.compare(a.name, b.name) }
         val byDate = Comparator<Entry> { a, b -> a.modified.compareTo(b.modified) }.then(byName)
         val cmp = when (sortMode) {
-            Prefs.SORT_NAME_DESC -> byName.reversed()
-            Prefs.SORT_DATE_DESC -> byDate.reversed()
+            // Collections.reverseOrder：古い Android（5.1）でも使える、逆順の作り方（結果は reversed() と同じ）
+            Prefs.SORT_NAME_DESC -> java.util.Collections.reverseOrder(byName)
+            Prefs.SORT_DATE_DESC -> java.util.Collections.reverseOrder(byDate)
             Prefs.SORT_DATE_ASC -> byDate
             else -> byName
         }

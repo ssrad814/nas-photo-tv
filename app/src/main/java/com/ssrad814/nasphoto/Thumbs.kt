@@ -42,8 +42,9 @@ object Thumbs {
     private lateinit var dir: File
     private lateinit var mem: LruCache<String, Bitmap>
     private val main = Handler(Looper.getMainLooper())
-    private val failed: MutableSet<String> = ConcurrentHashMap.newKeySet()
-    private val inFlight: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    // 古い Android（5.1）でも使える書き方（ConcurrentHashMap.newKeySet() と同じもの）
+    private val failed: MutableSet<String> = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val inFlight: MutableSet<String> = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val targets = ConcurrentHashMap<String, WeakReference<Target>>()
     private var puts = 0
 
