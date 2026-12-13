@@ -594,7 +594,10 @@ class ViewerActivity : Activity(), CastReceiver.Listener {
         val mySeq = ++castSeq
         sendToTv({ mySeq == castSeq }) { t ->
             // テレビが NAS に届かないとき用に、タブレットから読めるアドレスも付けて送る
-            CastProtocol.show(share, folder, e.name, play = isVideo, relayUrl = relayUrlFor(t, e), video = isVideo)
+            CastProtocol.show(
+                share, folder, e.name, play = isVideo,
+                relayUrl = relayUrlFor(t, e), video = isVideo, size = e.size, id = e.key,
+            )
         }
     }
 
@@ -646,10 +649,10 @@ class ViewerActivity : Activity(), CastReceiver.Listener {
         if (play && items.getOrNull(index)?.kind == Kind.VIDEO) playVideo()
     }
 
-    override fun onCastRelay(url: String, name: String, video: Boolean, play: Boolean) {
+    override fun onCastRelay(item: CastRelayItem) {
         stopSlideshow()
         stopVideo()
-        startActivity(CastRelayActivity.intent(this, url, name, video, play))
+        startActivity(CastRelayActivity.intent(this, item))
     }
 
     override fun onCastToggle() {

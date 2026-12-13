@@ -112,6 +112,46 @@ class CastRelayTest {
     }
 
     @Test
+    fun show_carriesSizeAndId() {
+        val m = CastProtocol.decode(
+            CastProtocol.show("share", emptyList(), "a.mp4", true, "http://192.168.1.5:4000/m/xyz", video = true, size = 123456789L, id = "0123456789abcdef0123"),
+        )!!
+        assertEquals("123456789", m.first("size"))
+        assertEquals("0123456789abcdef0123", m.first("id"))
+    }
+
+    @Test
+    fun downloadTo_wholeResumeAndCancel() {
+        val content = data(3_000_000)
+        val port = CastRelayServer.ensureStarted()
+        val url = "http://127.0.0.1:$port" + CastRelayServer.register("dl", Bytes("clip.mp4", content))
+        val f = java.io.File.createTempFile("relay", ".part")
+        try {
+            // 丸ごと
+            f.delete()
+            var calls = 0
+            assertTrue(CastRelay.downloadTo(url, f, content.size.toLong()) { calls++; true })
+            assertArrayEquals(content, f.readBytes())
+            assertTrue(calls > 1)
+
+            // 途中で止める → 続きから読み込む
+            f.delete()
+            assertFalse(CastRelay.downloadTo(url, f, content.size.toLong()) { got -> got < 1_000_000 })
+            val partial = f.length()
+            assertTrue("途中まで残っている（$partial）", partial in 1..content.size.toLong() - 1)
+            var first = -1L
+            assertTrue(CastRelay.downloadTo(url, f, content.size.toLong()) { got -> if (first < 0) first = got; true })
+            assertEquals("続きから始まる", partial, first)
+            assertArrayEquals(content, f.readBytes())
+
+            // もう全部ある
+            assertTrue(CastRelay.downloadTo(url, f, content.size.toLong()) { throw AssertionError("読み直さない") })
+        } finally {
+            f.delete()
+        }
+    }
+
+    @Test
     fun server_refusesUnknownAndAfterStop() {
         val port = CastRelayServer.ensureStarted()
         val path = CastRelayServer.register("k2", Bytes("a.jpg", data(1000)))

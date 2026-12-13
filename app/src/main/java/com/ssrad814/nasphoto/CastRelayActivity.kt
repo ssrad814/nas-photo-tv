@@ -3,10 +3,12 @@ package com.ssrad814.nasphoto
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
@@ -18,11 +20,15 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
+import java.io.File
+import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.max
 import kotlin.math.min
@@ -39,13 +45,17 @@ class CastRelayActivity : Activity(), CastReceiver.Listener {
         const val EXTRA_NAME = "name"
         const val EXTRA_VIDEO = "video"
         const val EXTRA_PLAY = "play"
+        const val EXTRA_SIZE = "size"
+        const val EXTRA_ID = "id"
 
-        fun intent(a: Activity, url: String, name: String, video: Boolean, play: Boolean): Intent =
+        fun intent(a: Activity, item: CastRelayItem): Intent =
             Intent(a, CastRelayActivity::class.java)
-                .putExtra(EXTRA_URL, url)
-                .putExtra(EXTRA_NAME, name)
-                .putExtra(EXTRA_VIDEO, video)
-                .putExtra(EXTRA_PLAY, play)
+                .putExtra(EXTRA_URL, item.url)
+                .putExtra(EXTRA_NAME, item.name)
+                .putExtra(EXTRA_VIDEO, item.video)
+                .putExtra(EXTRA_PLAY, item.play)
+                .putExtra(EXTRA_SIZE, item.size)
+                .putExtra(EXTRA_ID, item.id)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
     }
 
@@ -64,6 +74,13 @@ class CastRelayActivity : Activity(), CastReceiver.Listener {
     private var url = ""
     private var name = ""
     private var video = false
+    private var item: CastRelayItem? = null
+
+    // 動画の先読み（テレビに丸ごと読み込んでから再生する）
+    @Volatile
+    private var dlToken = 0
+    private var downloading = false
+    private var playWhenDownloaded = false
     private var screenW = 1920
     private var screenH = 1080
 
@@ -113,6 +130,7 @@ class CastRelayActivity : Activity(), CastReceiver.Listener {
 
     override fun onDestroy() {
         super.onDestroy()
+        dlToken++ // 読み込み途中なら止める（続きは次回）
         handler.removeCallbacksAndMessages(null)
         loader.shutdownNow()
         stopVideo()
@@ -120,23 +138,43 @@ class CastRelayActivity : Activity(), CastReceiver.Listener {
 
     private fun load(i: Intent) {
         val u = i.getStringExtra(EXTRA_URL) ?: return
-        show(u, i.getStringExtra(EXTRA_NAME) ?: "", i.getBooleanExtra(EXTRA_VIDEO, false), i.getBooleanExtra(EXTRA_PLAY, false))
+        show(
+            CastRelayItem(
+                url = u,
+                name = i.getStringExtra(EXTRA_NAME) ?: "",
+                video = i.getBooleanExtra(EXTRA_VIDEO, false),
+                play = i.getBooleanExtra(EXTRA_PLAY, false),
+                size = i.getLongExtra(EXTRA_SIZE, 0),
+                id = i.getStringExtra(EXTRA_ID) ?: "",
+            ),
+        )
     }
 
-    private fun show(u: String, n: String, isVideo: Boolean, play: Boolean) {
+    private fun show(it: CastRelayItem) {
+        val u = it.url
+        val n = it.name
+        item = it
         url = u
         name = n
-        video = isVideo
+        video = it.video
         val t = ++token
+        dlToken++
+        downloading = false
         stopVideo()
         centerMsg.visibility = View.GONE
         infoTitle.text = n
         infoSub.text = "📱 タブレットから表示しています"
         showInfo()
-        if (isVideo) {
+        if (it.video) {
             progress.visibility = View.GONE
             image.setImageBitmap(null)
-            if (play) playVideo() else showCenter("▶  決定ボタンで再生")
+            if (canPrepare(it)) {
+                prepareThenPlay(it, it.play)
+            } else if (it.play) {
+                playVideo()
+            } else {
+                showCenter("▶  決定ボタンで再生")
+            }
             return
         }
         progress.visibility = View.VISIBLE
@@ -171,6 +209,99 @@ class CastRelayActivity : Activity(), CastReceiver.Listener {
         }
     }
 
+    // ---- 動画の先読み ----
+
+    /** テレビに丸ごと読み込んでから再生できるか（大きさが分かり、空き容量に余裕があるとき） */
+    private fun canPrepare(it: CastRelayItem): Boolean =
+        it.size > 0 && it.id.isNotEmpty() && RelayVideoCache.canStore(this, it.size)
+
+    /**
+     * 回線が不安定でも止まらないように、動画をテレビに丸ごと読み込んでから再生する。
+     * 読み込み中は進み具合と残り時間を出す。決定ボタン（タブレットのタップ）で待たずに再生もできる。
+     */
+    private fun prepareThenPlay(it: CastRelayItem, play: Boolean) {
+        val done = RelayVideoCache.done(this, it.id)
+        if (done.exists() && done.length() == it.size) {
+            done.setLastModified(System.currentTimeMillis())
+            if (play) playFile(done) else showCenter("▶  決定ボタンで再生")
+            return
+        }
+        val part = RelayVideoCache.part(this, it.id)
+        val t = ++dlToken
+        downloading = true
+        playWhenDownloaded = play
+        progress.visibility = View.VISIBLE
+        showCenter("📥 テレビに読み込んでいます…")
+        val size = it.size
+        val u = it.url
+        val id = it.id
+        loader.execute {
+            RelayVideoCache.makeRoom(this, id, size)
+            val startBytes = if (part.exists()) part.length() else 0L
+            val startAt = SystemClock.elapsedRealtime()
+            var lastUi = 0L
+            var problem: Throwable? = null
+            val ok = try {
+                CastRelay.downloadTo(u, part, size) { got ->
+                    if (t != dlToken) return@downloadTo false
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastUi >= 500) {
+                        lastUi = now
+                        val text = progressText(got, size, got - startBytes, now - startAt)
+                        runOnUiThread { if (t == dlToken) showCenter(text) }
+                    }
+                    true
+                }
+            } catch (e: Throwable) {
+                problem = e
+                false
+            }
+            if (ok && t == dlToken) {
+                if (done.exists()) done.delete()
+                if (!part.renameTo(done)) part.copyTo(done, overwrite = true).also { part.delete() }
+            }
+            runOnUiThread {
+                if (t != dlToken || isFinishing) return@runOnUiThread
+                downloading = false
+                progress.visibility = View.GONE
+                when {
+                    ok && playWhenDownloaded -> playFile(done)
+                    ok -> showCenter("▶  読み込みました。決定ボタンで再生")
+                    else -> showCenter(
+                        "動画をテレビに読み込めませんでした。\n決定ボタンで、読み込みながら再生します。" +
+                            (problem?.message?.let { m -> "\n（$m）" } ?: ""),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun progressText(got: Long, size: Long, gotNow: Long, elapsedMs: Long): String {
+        val pct = (got * 100 / size).coerceIn(0, 100)
+        val sb = StringBuilder("📥 テレビに読み込んでいます　$pct%")
+        if (elapsedMs >= 1500 && gotNow > 0) {
+            val rate = gotNow * 1000.0 / elapsedMs // バイト／秒
+            val left = ((size - got) / rate).toLong()
+            sb.append("\n読み終わると再生します（あと約 ")
+            sb.append(if (left >= 60) "${left / 60} 分 ${left % 60} 秒" else "$left 秒").append("）")
+            sb.append(String.format(Locale.JAPAN, "\n%.1f Mbps", rate * 8 / 1_000_000))
+        }
+        sb.append("\n\n決定ボタンで、待たずに再生（途中で止まることがあります）")
+        return sb.toString()
+    }
+
+    /** 読み込みを待たずに、読みながら再生する */
+    private fun streamNow() {
+        dlToken++
+        downloading = false
+        progress.visibility = View.GONE
+        playVideo()
+    }
+
+    private fun playFile(f: File) {
+        startPlayer(ProgressiveMediaSource.Factory(DefaultDataSource.Factory(this)).createMediaSource(MediaItem.fromUri(Uri.fromFile(f))), streaming = false)
+    }
+
     private fun showInfo() {
         handler.removeCallbacks(hideInfo)
         info.animate().cancel()
@@ -183,19 +314,27 @@ class CastRelayActivity : Activity(), CastReceiver.Listener {
         centerMsg.visibility = View.VISIBLE
     }
 
+    /** 読みながら再生する（大きすぎて先読みできないとき・待たずに見たいとき） */
     private fun playVideo() {
-        stopVideo()
-        centerMsg.visibility = View.GONE
         val factory = DefaultHttpDataSource.Factory()
             .setConnectTimeoutMs(8000)
             .setReadTimeoutMs(20000)
-        val source = ProgressiveMediaSource.Factory(factory).createMediaSource(MediaItem.fromUri(url))
-        // 回線が細いときに「止まっては動いて」を細かく繰り返さないよう、再生前・再開前に多めにためる
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(30_000, 120_000, 6_000, 15_000)
-            .setTargetBufferBytes(64 * 1024 * 1024)
-            .build()
-        val p = ExoPlayer.Builder(this).setLoadControl(loadControl).build()
+        startPlayer(ProgressiveMediaSource.Factory(factory).createMediaSource(MediaItem.fromUri(url)), streaming = true)
+    }
+
+    private fun startPlayer(source: MediaSource, streaming: Boolean) {
+        stopVideo()
+        centerMsg.visibility = View.GONE
+        // 読みながら再生するときは、「止まっては動いて」を細かく繰り返さないよう、再生前・再開前に多めにためる
+        val p = if (streaming) {
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(30_000, 120_000, 6_000, 15_000)
+                .setTargetBufferBytes(64 * 1024 * 1024)
+                .build()
+            ExoPlayer.Builder(this).setLoadControl(loadControl).build()
+        } else {
+            ExoPlayer.Builder(this).build()
+        }
         p.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) {
@@ -258,17 +397,25 @@ class CastRelayActivity : Activity(), CastReceiver.Listener {
 
     private fun togglePlay() {
         val p = player
+        val it = item
         if (p != null) {
             if (p.isPlaying) p.pause() else p.play()
             playerView.showController()
-        } else if (video) {
-            playVideo()
+        } else if (downloading) {
+            streamNow()
+        } else if (video && it != null) {
+            val done = if (it.id.isNotEmpty()) RelayVideoCache.done(this, it.id) else null
+            when {
+                done != null && done.exists() && done.length() == it.size -> playFile(done)
+                canPrepare(it) && !RelayVideoCache.part(this, it.id).exists() -> prepareThenPlay(it, true)
+                else -> playVideo()
+            }
         }
     }
 
     // ---- タブレットからの指示 ----
 
-    override fun onCastRelay(url: String, name: String, video: Boolean, play: Boolean) = show(url, name, video, play)
+    override fun onCastRelay(item: CastRelayItem) = show(item)
 
     override fun onCastShow(items: List<Entry>, index: Int, play: Boolean) {
         // テレビが NAS に届くようになった → いつもの表示画面で

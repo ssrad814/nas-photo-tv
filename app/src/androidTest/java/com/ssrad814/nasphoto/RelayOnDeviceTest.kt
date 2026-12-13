@@ -142,12 +142,16 @@ class RelayOnDeviceTest {
 
     // ---- テレビ側の画面（CastRelayActivity） ----
 
-    private fun startRelayScreen(name: String, video: Boolean): CastRelayActivity {
+    /** prepare=true：大きさと目印も渡す（テレビが先に丸ごと読み込んでから再生する） */
+    private fun startRelayScreen(name: String, video: Boolean, prepare: Boolean = true): CastRelayActivity {
+        val e = entries[name]!!
         val intent = Intent(ctx, CastRelayActivity::class.java)
             .putExtra(CastRelayActivity.EXTRA_URL, relayUrl(name))
             .putExtra(CastRelayActivity.EXTRA_NAME, name)
             .putExtra(CastRelayActivity.EXTRA_VIDEO, video)
             .putExtra(CastRelayActivity.EXTRA_PLAY, video)
+            .putExtra(CastRelayActivity.EXTRA_SIZE, if (prepare) e.size else 0L)
+            .putExtra(CastRelayActivity.EXTRA_ID, if (prepare) e.key else "")
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val act = inst.startActivitySync(intent) as CastRelayActivity
         inst.waitForIdleSync()
@@ -191,8 +195,49 @@ class RelayOnDeviceTest {
             inst.runOnMainSync { act.onCastToggle() }
             inst.runOnMainSync { act.onCastToggle() }
             // 次の写真に切り替え（タブレットでめくった）
-            inst.runOnMainSync { act.onCastRelay(relayUrl("landscape_exif.jpg"), "landscape_exif.jpg", false, false) }
+            inst.runOnMainSync { act.onCastRelay(CastRelayItem(relayUrl("landscape_exif.jpg"), "landscape_exif.jpg", video = false, play = false)) }
             assertTrue("写真に切り替わる", waitUntil(30_000) { act.findViewById<ImageView>(R.id.image).drawable != null && act.findViewById<View>(R.id.player).visibility != View.VISIBLE })
+        } finally {
+            inst.runOnMainSync { act.finish() }
+        }
+    }
+
+    @Test
+    fun relayScreen_downloadsFirst_thenPlaysFromTv() {
+        val e = entries[h264Clip]!!
+        // 前のテストで残ったものを消して、読み込みから確かめる
+        RelayVideoCache.done(ctx, e.key).delete()
+        RelayVideoCache.part(ctx, e.key).delete()
+        val act = startRelayScreen(h264Clip, video = true, prepare = true)
+        try {
+            assertTrue("読み込み後に再生される", waitUntil(60_000) { act.findViewById<View>(R.id.player).visibility == View.VISIBLE })
+            val saved = RelayVideoCache.done(ctx, e.key)
+            assertTrue("テレビに丸ごと読み込まれている", saved.exists() && saved.length() == e.size)
+            assertArrayEquals(readAllBytes(e.file, e.size), saved.readBytes())
+            Thread.sleep(2000)
+            var msg = ""
+            inst.runOnMainSync { msg = act.findViewById<TextView>(R.id.center_msg).let { if (it.visibility == View.VISIBLE) it.text.toString() else "" } }
+            assertTrue("エラーが出ていない：$msg", msg.isEmpty())
+        } finally {
+            inst.runOnMainSync { act.finish() }
+        }
+        // 2 回目は読み込み済みなので、すぐ再生
+        val start = System.currentTimeMillis()
+        val act2 = startRelayScreen(h264Clip, video = true, prepare = true)
+        try {
+            assertTrue("2 回目はすぐ再生", waitUntil(5_000) { act2.findViewById<View>(R.id.player).visibility == View.VISIBLE })
+            Log.i(TAG, "2回目の再生開始まで ${System.currentTimeMillis() - start} ms")
+        } finally {
+            inst.runOnMainSync { act2.finish() }
+        }
+    }
+
+    @Test
+    fun relayScreen_streamsWhenSizeUnknown() {
+        // 前の版のタブレット（大きさを送らない）からでも、読みながら再生できる
+        val act = startRelayScreen(h264Clip, video = true, prepare = false)
+        try {
+            assertTrue("読みながら再生される", waitUntil(30_000) { act.findViewById<View>(R.id.player).visibility == View.VISIBLE })
         } finally {
             inst.runOnMainSync { act.finish() }
         }

@@ -167,8 +167,8 @@ class MainActivity : Activity(), CastReceiver.Listener {
         )
     }
 
-    override fun onCastRelay(url: String, name: String, video: Boolean, play: Boolean) {
-        startActivity(CastRelayActivity.intent(this, url, name, video, play))
+    override fun onCastRelay(item: CastRelayItem) {
+        startActivity(CastRelayActivity.intent(this, item))
     }
 
     override fun onCastToggle() {}

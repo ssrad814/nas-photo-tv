@@ -1,10 +1,13 @@
 package com.ssrad814.nasphoto
 
+import android.content.Context
 import jcifs.smb.SmbFile
 import jcifs.smb.SmbRandomAccessFile
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -89,6 +92,46 @@ object CastRelay {
         "wmv" -> "video/x-ms-wmv"
         "flv" -> "video/x-flv"
         else -> "application/octet-stream"
+    }
+
+    /**
+     * テレビ側：中継された動画を、ファイルに丸ごと読み込む（途中まで読んであれば続きから）。
+     * onProgress（読み込んだバイト数）が false を返したら中止。最後まで読めたら true。
+     */
+    fun downloadTo(url: String, file: File, size: Long, onProgress: (Long) -> Boolean): Boolean {
+        var have = if (file.exists()) file.length() else 0L
+        if (have > size) {
+            file.delete()
+            have = 0
+        }
+        if (size in 1..have) return true
+        val c = URL(url).openConnection() as HttpURLConnection
+        try {
+            c.connectTimeout = 8000
+            c.readTimeout = 30000
+            c.useCaches = false
+            if (have > 0) c.setRequestProperty("Range", "bytes=$have-")
+            val code = c.responseCode
+            val append = code == 206 && have > 0
+            if (code != 200 && code != 206) throw IOException("タブレットから読めませんでした（$code）")
+            var done = if (append) have else 0L
+            FileOutputStream(file, append).use { out ->
+                c.inputStream.use { ins ->
+                    if (!onProgress(done)) return false
+                    val buf = ByteArray(256 * 1024)
+                    while (true) {
+                        val n = ins.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        done += n
+                        if (!onProgress(done)) return false
+                    }
+                }
+            }
+            return size <= 0 || done == size
+        } finally {
+            c.disconnect()
+        }
     }
 
     /** テレビ側：中継された写真を丸ごと読む（大きすぎるものは読まない） */
@@ -387,5 +430,43 @@ class ParallelSmbInputStream(
                 opened.clear()
             }
         }, "relay-close").apply { isDaemon = true }.start()
+    }
+}
+
+/**
+ * テレビ側：先に読み込んだ動画の置き場所（アプリのキャッシュ）。
+ * 最近の数本だけを残し、合計 1GB・空き容量 300MB を超えないようにする。
+ * （Fire TV の「データを消去」「キャッシュを消去」で消える。写真や NAS には影響しない）
+ */
+object RelayVideoCache {
+    private const val MAX_TOTAL = 1024L * 1024 * 1024
+    private const val KEEP_FREE = 300L * 1024 * 1024
+
+    fun dir(c: Context): File = File(c.cacheDir, "relay-video").apply { mkdirs() }
+
+    fun done(c: Context, id: String): File = File(dir(c), "$id.video")
+
+    fun part(c: Context, id: String): File = File(dir(c), "$id.part")
+
+    /** この大きさの動画を、テレビに置けるか */
+    fun canStore(c: Context, size: Long): Boolean {
+        if (size <= 0 || size > MAX_TOTAL) return false
+        val d = dir(c)
+        val reclaimable = d.listFiles()?.sumOf { it.length() } ?: 0L
+        return d.usableSpace + reclaimable - size > KEEP_FREE
+    }
+
+    /** 新しく置く前に、古いものから消して場所をあける（読み込み途中の同じ動画は残す） */
+    fun makeRoom(c: Context, keepId: String, need: Long) {
+        val d = dir(c)
+        val files = d.listFiles()?.filter { !it.name.startsWith("$keepId.") }?.sortedBy { it.lastModified() } ?: return
+        for (f in files) if (f.name.endsWith(".part")) f.delete()
+        var total = d.listFiles()?.sumOf { it.length() } ?: 0L
+        for (f in files) {
+            if (!f.exists()) continue
+            if (total + need <= MAX_TOTAL && d.usableSpace - need > KEEP_FREE) break
+            total -= f.length()
+            f.delete()
+        }
     }
 }

@@ -59,8 +59,17 @@ object CastProtocol {
         play: Boolean,
         relayUrl: String? = null,
         video: Boolean = false,
+        size: Long = 0,
+        id: String? = null,
     ): String {
-        val relay = if (relayUrl != null) listOf("url" to relayUrl, "kind" to if (video) "video" else "image") else emptyList()
+        // size・id：テレビが動画を先に読み込んで残しておくため（大きさと、同じファイルかどうかの目印）
+        val relay = if (relayUrl != null) {
+            listOf("url" to relayUrl, "kind" to if (video) "video" else "image") +
+                (if (size > 0) listOf("size" to size.toString()) else emptyList()) +
+                (if (id != null) listOf("id" to id) else emptyList())
+        } else {
+            emptyList()
+        }
         return encode(
             "show",
             listOf("share" to share) + folder.map { "f" to it } + listOf("name" to name, "play" to if (play) "1" else "0") + relay,
@@ -144,6 +153,18 @@ object CastProtocol {
     }
 }
 
+/** タブレットから中継されてきた 1 つの写真・動画 */
+data class CastRelayItem(
+    val url: String,
+    val name: String,
+    val video: Boolean,
+    val play: Boolean,
+    /** ファイルの大きさ（分からなければ 0） */
+    val size: Long = 0,
+    /** 同じファイルかどうかの目印（分からなければ空） */
+    val id: String = "",
+)
+
 /**
  * テレビ側：おうちアルバムを開いている間だけ、家の LAN からの指示を受け付ける。
  * （アプリを閉じている間は何も受け付けない）
@@ -155,7 +176,7 @@ object CastReceiver {
         fun onCastShow(items: List<Entry>, index: Int, play: Boolean)
 
         /** テレビが NAS に届かないとき：タブレットから中継されたものを表示する */
-        fun onCastRelay(url: String, name: String, video: Boolean, play: Boolean)
+        fun onCastRelay(item: CastRelayItem)
         fun onCastToggle()
         fun onCastStop()
     }
@@ -336,8 +357,15 @@ object CastReceiver {
 
         // 2) 届かない（別の家の古い Fire TV など）→ タブレットから中継してもらう
         if (url != null) {
-            val video = m.first("kind") == "video"
-            main.post { listener?.onCastRelay(url, name, video, play) }
+            val item = CastRelayItem(
+                url = url,
+                name = name,
+                video = m.first("kind") == "video",
+                play = play,
+                size = m.first("size")?.toLongOrNull()?.coerceAtLeast(0) ?: 0,
+                id = m.first("id")?.takeIf { it.matches(Regex("[0-9a-f]{16,64}")) } ?: "",
+            )
+            main.post { listener?.onCastRelay(item) }
             return CastProtocol.ok(listOf("via" to "relay"))
         }
         if (!cfg.isValid) return CastProtocol.err("テレビ側のおうちアルバムで、NAS の接続設定がまだされていません")
