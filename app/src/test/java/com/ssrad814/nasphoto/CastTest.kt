@@ -36,7 +36,8 @@ class CastTest {
         assertNull(CastProtocol.decode("GET / HTTP/1.1"))
         assertNull(CastProtocol.decode("OUCHI1"))
         assertNull(CastProtocol.decode("OUCHI1 Show x=1"))
-        assertNull(CastProtocol.decode("OUCHI1 rm -rf"))
+        assertNull(CastProtocol.decode("OUCHI1 RM -rf"))
+        // 知らない指示名は読めても、テレビ側で「対応していません」と断る
         assertNotNull(CastProtocol.decode(CastProtocol.encode("hello")))
         assertEquals("toggle", CastProtocol.decode(CastProtocol.encode("toggle"))!!.head)
     }
