@@ -60,6 +60,28 @@ class CastTest {
     }
 
     @Test
+    fun status_roundTrip() {
+        val st = CastStatus("運動会 & 発表会.mp4", video = true, positionMs = 61_500, durationMs = 300_000, playing = true, downloadPct = -1)
+        val r = CastProtocol.parseResponse(CastProtocol.ok(CastProtocol.statusParams(st)))
+        val back = CastProtocol.parseStatus(r)!!
+        assertEquals(st.name, back.name)
+        assertTrue(back.video)
+        assertEquals(61_500, back.positionMs)
+        assertEquals(300_000, back.durationMs)
+        assertTrue(back.playing)
+        assertEquals(-1, back.downloadPct)
+        // 読み込み中
+        val dl = CastProtocol.parseStatus(CastProtocol.parseResponse(CastProtocol.ok(CastProtocol.statusParams(CastStatus("a.mp4", true, 0, 0, false, 42)))))!!
+        assertEquals(42, dl.downloadPct)
+        // 何も表示していない
+        assertFalse(CastProtocol.parseStatus(CastProtocol.parseResponse(CastProtocol.ok(CastProtocol.statusParams(null))))!!.video)
+        // 古いテレビ（対応していない）
+        assertNull(CastProtocol.parseStatus(CastProtocol.parseResponse(CastProtocol.err("この指示には対応していません"))))
+        // 位置を動かす指示
+        assertEquals("12345", CastProtocol.decode(CastProtocol.encode("seek", listOf("ms" to "12345")))!!.first("ms"))
+    }
+
+    @Test
     fun safeNames() {
         assertTrue(CastProtocol.isSafeName("写真 2024"))
         assertTrue(CastProtocol.isSafeName("IMG_0001.HEIC"))

@@ -173,6 +173,8 @@ class MainActivity : Activity(), CastReceiver.Listener {
 
     override fun onCastToggle() {}
 
+    override fun onCastSeek(positionMs: Long) {}
+
     override fun onCastStop() {}
 
     override fun onDestroy() {

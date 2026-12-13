@@ -98,6 +98,31 @@ object CastProtocol {
 
     fun ok(params: List<Pair<String, String>> = emptyList()): String = "OK ${query(params)}".trimEnd()
 
+    /** テレビの再生状態を返事に入れる */
+    fun statusParams(s: CastStatus?): List<Pair<String, String>> {
+        if (s == null) return listOf("video" to "0")
+        return listOf(
+            "name" to s.name,
+            "video" to if (s.video) "1" else "0",
+            "pos" to s.positionMs.toString(),
+            "dur" to s.durationMs.toString(),
+            "playing" to if (s.playing) "1" else "0",
+            "dl" to s.downloadPct.toString(),
+        )
+    }
+
+    fun parseStatus(r: Response): CastStatus? {
+        if (!r.ok) return null
+        return CastStatus(
+            name = r.first("name") ?: "",
+            video = r.first("video") == "1",
+            positionMs = r.first("pos")?.toLongOrNull() ?: 0,
+            durationMs = r.first("dur")?.toLongOrNull() ?: 0,
+            playing = r.first("playing") == "1",
+            downloadPct = r.first("dl")?.toIntOrNull() ?: -1,
+        )
+    }
+
     fun err(message: String): String = "ERR ${enc(message)}"
 
     fun parseResponse(line: String): Response {
@@ -153,6 +178,16 @@ object CastProtocol {
     }
 }
 
+/** テレビの再生状態（タブレットの再生バーに出す）。downloadPct：テレビに読み込み中なら 0〜100、そうでなければ -1 */
+class CastStatus(
+    val name: String,
+    val video: Boolean,
+    val positionMs: Long,
+    val durationMs: Long,
+    val playing: Boolean,
+    val downloadPct: Int = -1,
+)
+
 /** タブレットから中継されてきた 1 つの写真・動画 */
 data class CastRelayItem(
     val url: String,
@@ -178,7 +213,32 @@ object CastReceiver {
         /** テレビが NAS に届かないとき：タブレットから中継されたものを表示する */
         fun onCastRelay(item: CastRelayItem)
         fun onCastToggle()
+
+        /** 再生バーで動かした位置へ */
+        fun onCastSeek(positionMs: Long)
         fun onCastStop()
+    }
+
+    /** いま表示している画面が出す再生状態（タブレットからの問い合わせに答える） */
+    @Volatile
+    var status: CastStatus? = null
+        private set
+
+    @Volatile
+    private var statusOwner: Any? = null
+
+    /** 前に出ている画面が、自分の再生状態を知らせる（UI スレッドから） */
+    fun publishStatus(owner: Any, s: CastStatus?) {
+        statusOwner = owner
+        status = s
+    }
+
+    /** 画面が後ろに下がったら、その画面が出していた状態を消す（次の画面が出したものは消さない） */
+    fun clearStatus(owner: Any) {
+        if (statusOwner === owner) {
+            statusOwner = null
+            status = null
+        }
     }
 
     /** UI スレッドでだけ読み書きする */
@@ -321,6 +381,12 @@ object CastReceiver {
             }
             "stop" -> {
                 main.post { listener?.onCastStop() }
+                CastProtocol.ok()
+            }
+            "status" -> CastProtocol.ok(CastProtocol.statusParams(status))
+            "seek" -> {
+                val ms = m.first("ms")?.toLongOrNull()?.coerceAtLeast(0) ?: return CastProtocol.err("位置の指定が正しくありません")
+                main.post { listener?.onCastSeek(ms) }
                 CastProtocol.ok()
             }
             else -> CastProtocol.err("この指示には対応していません（テレビ側のアプリが古い可能性があります）")

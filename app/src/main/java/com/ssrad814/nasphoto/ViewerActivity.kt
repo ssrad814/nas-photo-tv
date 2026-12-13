@@ -16,6 +16,7 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.ImageView
 import android.widget.ProgressBar
+import android.widget.SeekBar
 import android.widget.TextView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -77,6 +78,43 @@ class ViewerActivity : Activity(), CastReceiver.Listener {
     private var castSeq = 0
     private val castWorker = Executors.newSingleThreadExecutor()
     private val castSend = Runnable { sendCurrentToTv() }
+
+    // テレビの再生バー（タブレット側）
+    private lateinit var castBar: View
+    private lateinit var castSeek: SeekBar
+    private lateinit var castTime: TextView
+    private lateinit var castDur: TextView
+    private lateinit var castPlay: Button
+    private var castDurationMs = 0L
+    private var userSeeking = false
+    private var castStatusSupported = true
+    private var pollBusy = false
+    private val castPoller = Executors.newSingleThreadExecutor()
+    private val pollTick = object : Runnable {
+        override fun run() {
+            pollTvStatus()
+            handler.postDelayed(this, 1000)
+        }
+    }
+
+    // テレビ側：タブレットの再生バー用に、再生状態を知らせる
+    private val statusTick = object : Runnable {
+        override fun run() {
+            val e = items.getOrNull(index)
+            val p = player
+            CastReceiver.publishStatus(
+                this@ViewerActivity,
+                if (e == null) null else CastStatus(
+                    name = e.name,
+                    video = e.kind == Kind.VIDEO,
+                    positionMs = p?.currentPosition ?: 0,
+                    durationMs = p?.duration?.takeIf { it > 0 } ?: 0,
+                    playing = p?.isPlaying == true,
+                ),
+            )
+            handler.postDelayed(this, 500)
+        }
+    }
 
     private val handler = Handler(Looper.getMainLooper())
     private val loader = Executors.newFixedThreadPool(2)
@@ -151,11 +189,19 @@ class ViewerActivity : Activity(), CastReceiver.Listener {
         super.onStart()
         // テレビでは、表示中もタブレットからの「テレビに映す」を受け付ける
         CastReceiver.acquire(this)
-        if (isTv) CastReceiver.listener = this
+        if (isTv) {
+            CastReceiver.listener = this
+            handler.removeCallbacks(statusTick)
+            handler.post(statusTick)
+        }
+        if (::castBar.isInitialized) updateCastBar()
     }
 
     override fun onStop() {
         super.onStop()
+        handler.removeCallbacks(statusTick)
+        handler.removeCallbacks(pollTick)
+        CastReceiver.clearStatus(this)
         stopSlideshow()
         stopVideo()
         if (CastReceiver.listener === this) CastReceiver.listener = null
@@ -166,6 +212,7 @@ class ViewerActivity : Activity(), CastReceiver.Listener {
         super.onDestroy()
         handler.removeCallbacksAndMessages(null)
         loader.shutdownNow()
+        castPoller.shutdownNow()
         castWorker.shutdown() // 送りかけの指示（「終わる」など）は送り切る
         cache.evictAll()
     }
@@ -233,6 +280,7 @@ class ViewerActivity : Activity(), CastReceiver.Listener {
             handler.removeCallbacks(castSend)
             handler.postDelayed(castSend, 250)
         }
+        if (::castBar.isInitialized) updateCastBar()
     }
 
     private fun updateInfo(e: Entry) {
@@ -479,6 +527,19 @@ class ViewerActivity : Activity(), CastReceiver.Listener {
         }
         btnCast = findViewById(R.id.btn_cast)
         btnCast.setOnClickListener { onCastButton() }
+        setupCastBar()
+        // 動画をタブレットで再生しているときも、操作パネルと一緒に「📺 テレビ」などのボタンを出す
+        playerView.setControllerVisibilityListener(
+            PlayerView.ControllerVisibilityListener { v ->
+                if (player == null) return@ControllerVisibilityListener
+                if (v == View.VISIBLE) {
+                    showTouchBar()
+                } else {
+                    handler.removeCallbacks(hideTouchBar)
+                    touchBar.visibility = View.GONE
+                }
+            },
+        )
         val density = resources.displayMetrics.density
         gestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent): Boolean = true
@@ -565,6 +626,7 @@ class ViewerActivity : Activity(), CastReceiver.Listener {
 
     private fun startCasting(t: CastSender.Target) {
         CastSender.target = t
+        castStatusSupported = true
         Prefs.setCastLastHost(this, t.host)
         showBadge("📺 ${t.name} に映します")
         // いま表示している写真から送る（動画はタブレットでの再生を止めてテレビで再生）
@@ -580,6 +642,7 @@ class ViewerActivity : Activity(), CastReceiver.Listener {
         }
         CastSender.target = null
         updateSlideshowButton()
+        updateCastBar()
         showBadge("テレビの表示を終わりました")
         items.getOrNull(index)?.let { updateInfo(it) }
         if (items.getOrNull(index)?.kind == Kind.VIDEO) showCenter(playHint(), 0)
@@ -665,6 +728,12 @@ class ViewerActivity : Activity(), CastReceiver.Listener {
         }
     }
 
+    override fun onCastSeek(positionMs: Long) {
+        val p = player ?: return
+        p.seekTo(positionMs.coerceAtMost(p.duration.takeIf { it > 0 } ?: positionMs))
+        playerView.showController()
+    }
+
     override fun onCastStop() {
         stopSlideshow()
         stopVideo()
@@ -672,11 +741,121 @@ class ViewerActivity : Activity(), CastReceiver.Listener {
         finish()
     }
 
+    // ---- テレビの再生バー（タブレット側） ----
+
+    private fun setupCastBar() {
+        castBar = findViewById(R.id.cast_bar)
+        castSeek = findViewById(R.id.cast_seek)
+        castTime = findViewById(R.id.cast_time)
+        castDur = findViewById(R.id.cast_dur)
+        castPlay = findViewById(R.id.cast_play)
+        castSeek.max = 1000
+        castPlay.setOnClickListener {
+            sendToTv { CastProtocol.encode("toggle") }
+            castPlay.text = if (castPlay.text.toString() == "❚❚") "▶" else "❚❚"
+        }
+        castSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onStartTrackingTouch(sb: SeekBar) {
+                userSeeking = true
+            }
+
+            override fun onProgressChanged(sb: SeekBar, progress: Int, fromUser: Boolean) {
+                if (fromUser && castDurationMs > 0) castTime.text = formatTime(progress * castDurationMs / 1000)
+            }
+
+            override fun onStopTrackingTouch(sb: SeekBar) {
+                userSeeking = false
+                if (castDurationMs <= 0) return
+                val ms = sb.progress * castDurationMs / 1000
+                sendToTv { CastProtocol.encode("seek", listOf("ms" to ms.toString())) }
+            }
+        })
+    }
+
+    /** テレビに動画を映しているときだけ、画面の下に再生バーを出す */
+    private fun updateCastBar() {
+        val e = items.getOrNull(index)
+        val show = casting() && e?.kind == Kind.VIDEO && castStatusSupported
+        handler.removeCallbacks(pollTick)
+        if (!show) {
+            castBar.visibility = View.GONE
+            return
+        }
+        if (castBar.visibility != View.VISIBLE) {
+            castDurationMs = 0
+            castSeek.progress = 0
+            castSeek.isEnabled = false
+            castTime.text = "0:00"
+            castDur.text = "--:--"
+            castPlay.text = "❚❚"
+        }
+        castBar.visibility = View.VISIBLE
+        handler.postDelayed(pollTick, 600)
+    }
+
+    /** テレビに再生状態を聞いて、再生バーに出す */
+    private fun pollTvStatus() {
+        val t = CastSender.target ?: return
+        val name = items.getOrNull(index)?.name ?: return
+        if (pollBusy) return
+        pollBusy = true
+        try {
+            castPoller.execute {
+                val r = try {
+                    CastSender.request(t.host, t.port, CastProtocol.encode("status"), 2000, 3000)
+                } catch (ex: Exception) {
+                    null
+                }
+                runOnUiThread {
+                    pollBusy = false
+                    if (isFinishing || r == null || !casting()) return@runOnUiThread
+                    if (!r.ok) {
+                        // テレビ側のおうちアルバムが古い（再生バーに対応していない）
+                        castStatusSupported = false
+                        updateCastBar()
+                        return@runOnUiThread
+                    }
+                    val st = CastProtocol.parseStatus(r) ?: return@runOnUiThread
+                    if (st.name == name) applyTvStatus(st)
+                }
+            }
+        } catch (ex: Exception) {
+            pollBusy = false
+        }
+    }
+
+    private fun applyTvStatus(st: CastStatus) {
+        if (st.downloadPct >= 0) {
+            castSeek.isEnabled = false
+            castTime.text = "📥 テレビに読み込み中 ${st.downloadPct}%"
+            castDur.text = ""
+            return
+        }
+        castDurationMs = st.durationMs
+        castSeek.isEnabled = st.durationMs > 0
+        castPlay.text = if (st.playing) "❚❚" else "▶"
+        if (!userSeeking && st.durationMs > 0) {
+            castSeek.progress = (st.positionMs * 1000 / st.durationMs).toInt().coerceIn(0, 1000)
+            castTime.text = formatTime(st.positionMs)
+        }
+        castDur.text = if (st.durationMs > 0) formatTime(st.durationMs) else "--:--"
+    }
+
+    private fun formatTime(ms: Long): String {
+        val s = (ms / 1000).coerceAtLeast(0)
+        return if (s >= 3600) {
+            String.format(Locale.JAPAN, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+        } else {
+            String.format(Locale.JAPAN, "%d:%02d", s / 60, s % 60)
+        }
+    }
+
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         // 動画再生中は、プレーヤー自身の操作パネルに任せる
         if (player == null && ::gestures.isInitialized) {
             // 画面上のボタンを押したときは、スワイプ・タップの判定をしない
-            val onBar = touchBar.visibility == View.VISIBLE && isInside(touchBar, ev)
+            val onBar = (touchBar.visibility == View.VISIBLE && isInside(touchBar, ev)) ||
+                (::castBar.isInitialized && castBar.visibility == View.VISIBLE && isInside(castBar, ev))
             if (!onBar) gestures.onTouchEvent(ev)
         }
         return super.dispatchTouchEvent(ev)

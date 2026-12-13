@@ -81,6 +81,30 @@ class CastRelayActivity : Activity(), CastReceiver.Listener {
     private var dlToken = 0
     private var downloading = false
     private var playWhenDownloaded = false
+    private var downloadPct = -1
+
+    // タブレットの再生バー用に、再生状態を知らせる
+    private val statusTick = object : Runnable {
+        override fun run() {
+            publishStatus()
+            handler.postDelayed(this, 500)
+        }
+    }
+
+    private fun publishStatus() {
+        val p = player
+        CastReceiver.publishStatus(
+            this,
+            CastStatus(
+                name = name,
+                video = video,
+                positionMs = p?.currentPosition ?: 0,
+                durationMs = p?.duration?.takeIf { it > 0 } ?: 0,
+                playing = p?.isPlaying == true,
+                downloadPct = if (downloading) downloadPct.coerceAtLeast(0) else -1,
+            ),
+        )
+    }
     private var screenW = 1920
     private var screenH = 1080
 
@@ -119,10 +143,14 @@ class CastRelayActivity : Activity(), CastReceiver.Listener {
         super.onStart()
         CastReceiver.acquire(this)
         if (Device.isTv(this)) CastReceiver.listener = this
+        handler.removeCallbacks(statusTick)
+        handler.post(statusTick)
     }
 
     override fun onStop() {
         super.onStop()
+        handler.removeCallbacks(statusTick)
+        CastReceiver.clearStatus(this)
         stopVideo()
         if (CastReceiver.listener === this) CastReceiver.listener = null
         CastReceiver.release(this)
@@ -229,6 +257,7 @@ class CastRelayActivity : Activity(), CastReceiver.Listener {
         val part = RelayVideoCache.part(this, it.id)
         val t = ++dlToken
         downloading = true
+        downloadPct = 0
         playWhenDownloaded = play
         progress.visibility = View.VISIBLE
         showCenter("📥 テレビに読み込んでいます…")
@@ -245,6 +274,7 @@ class CastRelayActivity : Activity(), CastReceiver.Listener {
                 CastRelay.downloadTo(u, part, size) { got ->
                     if (t != dlToken) return@downloadTo false
                     val now = SystemClock.elapsedRealtime()
+                    downloadPct = (got * 100 / size).toInt()
                     if (now - lastUi >= 500) {
                         lastUi = now
                         val text = progressText(got, size, got - startBytes, now - startAt)
@@ -429,6 +459,12 @@ class CastRelayActivity : Activity(), CastReceiver.Listener {
     }
 
     override fun onCastToggle() = togglePlay()
+
+    override fun onCastSeek(positionMs: Long) {
+        val p = player ?: return
+        p.seekTo(positionMs.coerceAtMost(p.duration.takeIf { it > 0 } ?: positionMs))
+        playerView.showController()
+    }
 
     override fun onCastStop() {
         stopVideo()

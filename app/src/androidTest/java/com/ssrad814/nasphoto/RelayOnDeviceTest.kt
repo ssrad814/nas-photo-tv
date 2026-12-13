@@ -218,6 +218,13 @@ class RelayOnDeviceTest {
             var msg = ""
             inst.runOnMainSync { msg = act.findViewById<TextView>(R.id.center_msg).let { if (it.visibility == View.VISIBLE) it.text.toString() else "" } }
             assertTrue("エラーが出ていない：$msg", msg.isEmpty())
+            // タブレットの再生バーで動かした位置へ（clip は 8 秒）
+            inst.runOnMainSync { act.onCastSeek(5_000) }
+            Thread.sleep(1500)
+            val st = CastReceiver.status
+            Log.i(TAG, "再生バーで移動したあと: pos=${st?.positionMs} dur=${st?.durationMs} playing=${st?.playing}")
+            assertTrue("再生状態が出ている", st != null && st.video && st.name == e.name && st.durationMs > 0)
+            assertTrue("位置が動いている（${st!!.positionMs}）", st.positionMs >= 4_000)
         } finally {
             inst.runOnMainSync { act.finish() }
         }

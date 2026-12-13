@@ -129,4 +129,54 @@
             android:textColor="@color/subtext"
             android:textSize="14sp" />
     </LinearLayout>
+
+    <!-- タブレット用：テレビに動画を映しているときの再生バー（ドラッグで早送り・巻き戻し） -->
+    <LinearLayout
+        android:id="@+id/cast_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:layout_marginStart="24dp"
+        android:layout_marginEnd="24dp"
+        android:layout_marginBottom="24dp"
+        android:background="@drawable/msg_bg"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="8dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="6dp"
+        android:visibility="gone">
+
+        <Button
+            android:id="@+id/cast_play"
+            style="@style/TvButton"
+            android:layout_marginTop="0dp"
+            android:focusable="false"
+            android:minWidth="64dp"
+            android:text="❚❚" />
+
+        <TextView
+            android:id="@+id/cast_time"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="56dp"
+            android:textColor="@color/text"
+            android:textSize="15sp" />
+
+        <SeekBar
+            android:id="@+id/cast_seek"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:focusable="false"
+            android:max="1000" />
+
+        <TextView
+            android:id="@+id/cast_dur"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="@color/text"
+            android:textSize="15sp" />
+    </LinearLayout>
 </FrameLayout>
